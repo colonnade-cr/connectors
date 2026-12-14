@@ -1,0 +1,348 @@
+require "json"
+require "./ndjson"
+require "querious-engine"
+
+module Querious
+  module Connectors
+    # Decodes Debezium-format JSON CDC events into off-GC `Columnar::RecordBatch`es
+    # carrying a `ChangelogOp` sidecar (`ops : Columnar::Int8Array`).
+    #
+    # Supports both direct Debezium event objects:
+    #   `{"op":"u", "before":{...}, "after":{...}, "ts_ms": 1700000000000}`
+    # and Kafka Connect / Debezium schema+payload envelopes:
+    #   `{"schema":{...}, "payload":{"op":"c", "before":null, "after":{...}}}`
+    #
+    # Operation mapping:
+    # - `"c"` (create) / `"r"` (snapshot read) -> `after` with `ChangelogOp::Insert` (`+1`)
+    # - `"u"` (update) -> `before` with `ChangelogOp::UpdateBefore` (`-2`) (when present),
+    #   followed by `after` with `ChangelogOp::UpdateAfter` (`+2`)
+    # - `"d"` (delete) -> `before` with `ChangelogOp::Delete` (`-1`)
+    module DebeziumCdcDecoder
+      extend self
+
+      # Decodes a single Debezium CDC JSON string into a changelog `RecordBatch`.
+      def decode_event(
+        event_json : String,
+        schema : Columnar::Schema,
+        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
+      ) : Columnar::RecordBatch
+        decode_events([event_json], schema, pool)
+      end
+
+      # Decodes an enumerable of Debezium CDC JSON strings into a single
+      # changelog `RecordBatch` with `ops : Columnar::Int8Array`.
+      def decode_events(
+        events : Enumerable(String),
+        schema : Columnar::Schema,
+        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
+      ) : Columnar::RecordBatch
+        parsed = [] of JSON::Any
+        events.each do |raw|
+          stripped = raw.strip
+          next if stripped.empty?
+          parsed << JSON.parse(stripped)
+        end
+        decode_any(parsed, schema, pool)
+      end
+
+      # Decodes pre-parsed Debezium `JSON::Any` events into a changelog `RecordBatch`.
+      def decode_any(
+        events : Enumerable(JSON::Any),
+        schema : Columnar::Schema,
+        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
+      ) : Columnar::RecordBatch
+        rows = [] of JSON::Any
+        ops = [] of Int8
+
+        events.each do |event|
+          extract_event_rows(event, rows, ops)
+        end
+
+        cols = NdjsonCodec.build_columns(rows, schema, pool)
+        ops_arr : Columnar::Int8Array? = nil
+        begin
+          ops_arr = Columnar::Int8Array.from_values(ops, pool: pool)
+          Columnar::RecordBatch.new(schema, cols, rows.size, nil, ops_arr)
+        rescue ex
+          cols.each(&.release)
+          ops_arr.try(&.release)
+          raise ex
+        end
+      end
+
+      private def extract_event_rows(
+        event : JSON::Any,
+        rows : Array(JSON::Any),
+        ops : Array(Int8),
+      ) : Nil
+        root = event.as_h?
+        return unless root
+
+        # Unwrap optional Debezium / Kafka Connect `{"schema": ..., "payload": {...}}` envelope
+        payload_hash = if (p = root["payload"]?) && !root.has_key?("op")
+                         p.as_h?
+                       else
+                         root
+                       end
+        return unless payload_hash
+
+        op_any = payload_hash["op"]?
+        op = op_any ? op_any.as_s? : nil
+        return unless op
+
+        case op
+        when "c", "r"
+          if (after = payload_hash["after"]?) && after.as_h?
+            rows << after
+            ops << ChangelogOp::Insert.value
+          end
+        when "u"
+          if (before = payload_hash["before"]?) && before.as_h?
+            rows << before
+            ops << ChangelogOp::UpdateBefore.value
+          end
+          if (after = payload_hash["after"]?) && after.as_h?
+            rows << after
+            ops << ChangelogOp::UpdateAfter.value
+          end
+        when "d"
+          if (before = payload_hash["before"]?) && before.as_h?
+            rows << before
+            ops << ChangelogOp::Delete.value
+          end
+        else
+          # Ignore truncate ("t"), message ("m"), or unknown non-row events
+        end
+      end
+    end
+
+    # Debezium CDC `TableProvider` backed by either a live `Channel(String)`
+    # (unbounded streaming) or an `Array(String)` of CDC JSON events (bounded replay).
+    #
+    # Emits changelog `RecordBatch`es carrying `ops : Int8Array` so SQL
+    # `EMIT CHANGES` queries and `Querious::MaterializedView` react directly to
+    # external database inserts, updates, and deletes.
+    class CdcStreamTable
+      include TableProvider
+
+      getter schema : Columnar::Schema
+      getter channel : Channel(String)?
+      getter events : Array(String)?
+      getter batch_size : Int32
+
+      def initialize(
+        @schema : Columnar::Schema,
+        @channel : Channel(String),
+        @batch_size : Int32 = 1,
+      )
+        raise ArgumentError.new("batch_size must be >= 1") if @batch_size < 1
+        @events = nil
+      end
+
+      def initialize(
+        @schema : Columnar::Schema,
+        @events : Array(String),
+        @batch_size : Int32 = 1024,
+      )
+        raise ArgumentError.new("batch_size must be >= 1") if @batch_size < 1
+        @channel = nil
+      end
+
+      def boundedness : Boundedness
+        @channel ? Boundedness::Unbounded : Boundedness::Bounded
+      end
+
+      def scan(
+        projection : Array(Int32)?,
+        filters : Array(LogicalExpr),
+        fetch : Int64?,
+      ) : ExecutionPlan
+        CdcScanExec.new(@schema, @channel, @events, @batch_size, projection, fetch)
+      end
+    end
+
+    # Physical scan operator for `CdcStreamTable`.
+    class CdcScanExec < ExecutionPlan
+      getter full_schema : Columnar::Schema
+      getter schema : Columnar::Schema
+      getter channel : Channel(String)?
+      getter events : Array(String)?
+      getter batch_size : Int32
+      getter projection : Array(Int32)?
+      getter fetch : Int64?
+
+      def initialize(
+        @full_schema : Columnar::Schema,
+        @channel : Channel(String)?,
+        @events : Array(String)?,
+        @batch_size : Int32 = 1,
+        @projection : Array(Int32)? = nil,
+        @fetch : Int64? = nil,
+      )
+        @schema = if proj = @projection
+                    @full_schema.project(proj)
+                  else
+                    @full_schema
+                  end
+      end
+
+      def boundedness : Boundedness
+        if @channel && @fetch.nil?
+          Boundedness::Unbounded
+        else
+          Boundedness::Bounded
+        end
+      end
+
+      def children : Array(ExecutionPlan)
+        [] of ExecutionPlan
+      end
+
+      def execute(partition : Int32, context : TaskContext) : RecordBatchStream
+        raise ArgumentError.new("CdcScanExec only has 1 partition, got #{partition}") unless partition == 0
+        if ch = @channel
+          ChannelCdcStream.new(@schema, ch, @batch_size, @fetch, context.memory_pool, context.cancellation)
+        else
+          ReplayCdcStream.new(@schema, @events || [] of String, @batch_size, @fetch, context.memory_pool, context.cancellation)
+        end
+      end
+
+      def describe(io : IO, indent : Int32 = 0) : Nil
+        mode = @channel ? "channel" : "replay"
+        parts = ["CdcScanExec: mode=#{mode}"]
+        if proj = @projection
+          parts << "projection=[#{proj.map { |i| @full_schema[i].name }.join(", ")}]"
+        end
+        if f = @fetch
+          parts << "fetch=#{f}"
+        end
+        write_line(io, indent, parts.join(' '))
+      end
+
+      private class ChannelCdcStream < RecordBatchStream
+        getter schema : Columnar::Schema
+
+        @channel : Channel(String)
+        @batch_size : Int32
+        @fetch : Int64?
+        @pool : Columnar::MemoryPool
+        @cancellation : CancellationToken
+        @emitted = 0_i64
+        @closed = Atomic(Bool).new(false)
+
+        def initialize(@schema, @channel, @batch_size, @fetch, @pool, @cancellation)
+        end
+
+        def next_message : StreamMessage
+          loop do
+            return EndOfStream.new if @closed.get || @cancellation.cancelled?
+            if (f = @fetch) && @emitted >= f
+              close
+              return EndOfStream.new
+            end
+
+            first = @channel.receive?
+            if first.nil?
+              @closed.set(true)
+              return EndOfStream.new
+            end
+
+            chunk = [first]
+            while chunk.size < @batch_size
+              select
+              when extra = @channel.receive?
+                break if extra.nil?
+                chunk << extra
+              else
+                break
+              end
+            end
+
+            batch = DebeziumCdcDecoder.decode_events(chunk, @schema, @pool)
+            if batch.empty?
+              batch.release
+              next
+            end
+
+            if f = @fetch
+              remaining = (f - @emitted).to_i32
+              if batch.row_count > remaining
+                sliced = batch.slice(0, remaining)
+                batch.release
+                batch = sliced
+              end
+            end
+
+            @emitted += batch.row_count
+            return batch
+          end
+        end
+
+        def close : Nil
+          return if @closed.swap(true)
+          @cancellation.cancel
+          @channel.close
+        end
+      end
+
+      private class ReplayCdcStream < RecordBatchStream
+        getter schema : Columnar::Schema
+
+        @events : Array(String)
+        @batch_size : Int32
+        @fetch : Int64?
+        @pool : Columnar::MemoryPool
+        @cancellation : CancellationToken
+        @index = 0
+        @emitted = 0_i64
+        @watermark_sent = false
+        @closed = false
+
+        def initialize(@schema, @events, @batch_size, @fetch, @pool, @cancellation)
+        end
+
+        def next_message : StreamMessage
+          return EndOfStream.new if @closed || @cancellation.cancelled?
+
+          while @index < @events.size
+            break if (f = @fetch) && @emitted >= f
+
+            stop = Math.min(@index + @batch_size, @events.size)
+            slice = @events[@index...stop]
+            @index = stop
+
+            batch = DebeziumCdcDecoder.decode_events(slice, @schema, @pool)
+            if batch.empty?
+              batch.release
+              next
+            end
+
+            if f = @fetch
+              remaining = (f - @emitted).to_i32
+              if batch.row_count > remaining
+                sliced = batch.slice(0, remaining)
+                batch.release
+                batch = sliced
+              end
+            end
+
+            @emitted += batch.row_count
+            return batch
+          end
+
+          unless @watermark_sent
+            @watermark_sent = true
+            return Watermark::MAX
+          end
+
+          @closed = true
+          EndOfStream.new
+        end
+
+        def close : Nil
+          @closed = true
+        end
+      end
+    end
+  end
+end
