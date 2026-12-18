@@ -89,20 +89,22 @@ module Querious
       getter event : String?
       getter data : String
       getter id : String?
+      getter retry_ms : Int64?
 
-      def initialize(@data : String, @event : String? = nil, @id : String? = nil)
+      def initialize(@data : String, @event : String? = nil, @id : String? = nil, @retry_ms : Int64? = nil)
       end
     end
 
     # Incremental W3C `text/event-stream` parser.
-    # Handles multi-line `data:` fields, `event:` / `id:` metadata, `:comment`
-    # heartbeats, CRLF/LF line endings, and clean EOF flush.
+    # Handles multi-line `data:` fields, `event:` / `id:` / `retry:` metadata,
+    # `:comment` heartbeats, CRLF/LF line endings, and clean EOF flush.
     module SseParser
       extend self
 
       def each_event(io : IO, & : SseEvent ->) : Nil
         event_type : String? = nil
         event_id : String? = nil
+        retry_ms : Int64? = nil
         data_lines = [] of String
 
         while (raw_line = io.gets(chomp: false))
@@ -110,7 +112,7 @@ module Querious
 
           if line.empty?
             unless data_lines.empty?
-              yield SseEvent.new(data_lines.join('\n'), event_type, event_id)
+              yield SseEvent.new(data_lines.join('\n'), event_type, event_id, retry_ms)
               data_lines.clear
             end
             event_type = nil
@@ -136,13 +138,17 @@ module Querious
             event_type = value
           when "id"
             event_id = value unless value.includes?('\0')
+          when "retry"
+            if !value.empty? && value.each_char.all?(&.ascii_number?)
+              retry_ms = value.to_i64?
+            end
           else
-            # Ignore retry or unknown fields
+            # Ignore unknown fields
           end
         end
 
         unless data_lines.empty?
-          yield SseEvent.new(data_lines.join('\n'), event_type, event_id)
+          yield SseEvent.new(data_lines.join('\n'), event_type, event_id, retry_ms)
         end
       end
     end
@@ -157,6 +163,9 @@ module Querious
       getter format : PayloadFormat
       getter headers : HTTP::Headers
       getter event_filter : String?
+      getter? reconnect : Bool
+      getter max_reconnects : Int32
+      getter reconnect_delay : Time::Span
 
       def initialize(
         @url : String,
@@ -164,6 +173,9 @@ module Querious
         @format : PayloadFormat = PayloadFormat::Json,
         @headers : HTTP::Headers = HTTP::Headers.new,
         @event_filter : String? = nil,
+        @reconnect : Bool = true,
+        @max_reconnects : Int32 = 5,
+        @reconnect_delay : Time::Span = 25.milliseconds,
       )
       end
 
@@ -176,7 +188,18 @@ module Querious
         filters : Array(LogicalExpr),
         fetch : Int64?,
       ) : ExecutionPlan
-        SseScanExec.new(@url, @schema, @format, @headers, @event_filter, projection, fetch)
+        SseScanExec.new(
+          @url,
+          @schema,
+          @format,
+          @headers,
+          @event_filter,
+          projection,
+          fetch,
+          reconnect: @reconnect,
+          max_reconnects: @max_reconnects,
+          reconnect_delay: @reconnect_delay,
+        )
       end
     end
 
@@ -190,6 +213,9 @@ module Querious
       getter event_filter : String?
       getter projection : Array(Int32)?
       getter fetch : Int64?
+      getter? reconnect : Bool
+      getter max_reconnects : Int32
+      getter reconnect_delay : Time::Span
 
       def initialize(
         @url : String,
@@ -199,6 +225,9 @@ module Querious
         @event_filter : String? = nil,
         @projection : Array(Int32)? = nil,
         @fetch : Int64? = nil,
+        @reconnect : Bool = true,
+        @max_reconnects : Int32 = 5,
+        @reconnect_delay : Time::Span = 25.milliseconds,
       )
         @schema = if proj = @projection
                     @full_schema.project(proj)
@@ -224,6 +253,9 @@ module Querious
           @headers,
           @event_filter,
           @fetch,
+          @reconnect,
+          @max_reconnects,
+          @reconnect_delay,
           context,
         )
       end
@@ -247,6 +279,7 @@ module Querious
         @closed = Atomic(Bool).new(false)
         @transport_mutex = Mutex.new
         @client : HTTP::Client? = nil
+        @close_ch = Channel(Nil).new(1)
         @done = Channel(Nil).new(1)
 
         def initialize(
@@ -256,6 +289,9 @@ module Querious
           headers : HTTP::Headers,
           event_filter : String?,
           fetch : Int64?,
+          reconnect : Bool,
+          max_reconnects : Int32,
+          reconnect_delay : Time::Span,
           context : TaskContext,
         )
           @channel = Channel(StreamMessage).new(context.channel_capacity)
@@ -264,7 +300,7 @@ module Querious
           pool = context.memory_pool
 
           context.execution_context.spawn do
-            run_producer(url, format, headers, event_filter, fetch, sender, pool)
+            run_producer(url, format, headers, event_filter, fetch, reconnect, max_reconnects, reconnect_delay, sender, pool)
           end
         end
 
@@ -290,6 +326,7 @@ module Querious
           return if @closed.swap(true)
 
           @cancellation.cancel
+          @close_ch.close
           close_transport
           @channel.close
           drain_channel
@@ -324,60 +361,116 @@ module Querious
           headers : HTTP::Headers,
           event_filter : String?,
           fetch : Int64?,
+          reconnect : Bool,
+          max_reconnects : Int32,
+          reconnect_delay : Time::Span,
           sender : StreamSender,
           pool : Columnar::MemoryPool,
         ) : Nil
           emitted = 0_i64
+          last_event_id : String? = headers["Last-Event-ID"]?
+          current_delay = reconnect_delay
+          reconnects = 0
           uri = URI.parse(url)
-          client = HTTP::Client.new(uri)
-
-          registered = @transport_mutex.synchronize do
-            if @closed.get || @cancellation.cancelled?
-              client.close rescue nil
-              false
-            else
-              @client = client
-              true
-            end
-          end
-          return unless registered
-
-          req_headers = headers.dup
-          req_headers["Accept"] ||= "text/event-stream"
-          req_headers["Cache-Control"] ||= "no-cache"
           path = uri.request_target
 
-          client.get(path, headers: req_headers) do |response|
-            unless response.status.success?
-              raise Error.new("SSE endpoint #{url.inspect} returned HTTP #{response.status_code}")
+          loop do
+            break if @closed.get || @cancellation.cancelled?
+            break if fetch && emitted >= fetch
+
+            client = HTTP::Client.new(uri)
+            registered = @transport_mutex.synchronize do
+              if @closed.get || @cancellation.cancelled?
+                client.close rescue nil
+                false
+              else
+                @client = client
+                true
+              end
+            end
+            return unless registered
+
+            req_headers = headers.dup
+            req_headers["Accept"] ||= "text/event-stream"
+            req_headers["Cache-Control"] ||= "no-cache"
+            if (lei = last_event_id) && !lei.empty?
+              req_headers["Last-Event-ID"] = lei
             end
 
-            SseParser.each_event(response.body_io) do |evt|
-              break if @closed.get || sender.cancelled?
-              break if fetch && emitted >= fetch
-              if (ef = event_filter) && evt.event != ef
-                next
-              end
+            stop_reconnecting = false
+            transport_err : Exception? = nil
 
-              batch = PayloadDecoder.decode(evt.data, @schema, format, pool)
-              if batch.empty?
-                batch.release
-                next
-              end
+            begin
+              client.get(path, headers: req_headers) do |response|
+                if response.status_code == 204
+                  stop_reconnecting = true
+                  next
+                end
+                unless response.status.success?
+                  raise Error.new("SSE endpoint #{url.inspect} returned HTTP #{response.status_code}")
+                end
 
-              if fetch
-                remaining = (fetch - emitted).to_i32
-                if batch.row_count > remaining
-                  sliced = batch.slice(0, remaining)
-                  batch.release
-                  batch = sliced
+                SseParser.each_event(response.body_io) do |evt|
+                  break if @closed.get || sender.cancelled?
+                  break if fetch && emitted >= fetch
+
+                  if id = evt.id
+                    last_event_id = id
+                  end
+                  if r_ms = evt.retry_ms
+                    current_delay = r_ms.clamp(1_i64, 30_000_i64).milliseconds
+                  end
+
+                  if (ef = event_filter) && evt.event != ef
+                    next
+                  end
+
+                  batch = PayloadDecoder.decode(evt.data, @schema, format, pool)
+                  if batch.empty?
+                    batch.release
+                    next
+                  end
+
+                  if fetch
+                    remaining = (fetch - emitted).to_i32
+                    if batch.row_count > remaining
+                      sliced = batch.slice(0, remaining)
+                      batch.release
+                      batch = sliced
+                    end
+                  end
+
+                  emitted += batch.row_count
+                  break unless sender.send(batch)
+                  break if fetch && emitted >= fetch
                 end
               end
-
-              emitted += batch.row_count
-              break unless sender.send(batch)
-              break if fetch && emitted >= fetch
+            rescue ex : IO::Error | Socket::Error
+              transport_err = ex
+            ensure
+              close_transport
             end
+
+            break if @closed.get || @cancellation.cancelled?
+            break if fetch && emitted >= fetch
+            break if stop_reconnecting
+
+            if reconnect && reconnects < max_reconnects
+              reconnects += 1
+              if current_delay > Time::Span.zero
+                select
+                when @close_ch.receive?
+                  break
+                when timeout(current_delay)
+                end
+              end
+              next
+            end
+
+            if err = transport_err
+              raise err
+            end
+            break
           end
 
           begin

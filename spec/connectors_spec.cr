@@ -310,6 +310,60 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
       end
     end
 
+    it "reconnects SSE streams automatically with Last-Event-ID after server disconnect" do
+      with_checked_pool do |pool|
+        received_last_ids = [] of String?
+        server = HTTP::Server.new do |ctx|
+          last_id = ctx.request.headers["Last-Event-ID"]?
+          received_last_ids << last_id
+          ctx.response.content_type = "text/event-stream"
+          ctx.response.headers["Cache-Control"] = "no-cache"
+          ctx.response.flush
+          start_seq = last_id ? last_id.to_i64 + 1 : 1_i64
+          # Emit 2 events per connection, then close to force client reconnect
+          start_seq.upto(start_seq + 1) do |i|
+            ctx.response.print(": keepalive\n")
+            ctx.response.print("id: #{i}\n")
+            ctx.response.print("retry: 10\n")
+            ctx.response.print("data: {\"seq\":#{i},\"symbol\":\"SOL\",\"price\":#{50.0 + i}}\n\n")
+            ctx.response.flush
+          end
+        end
+
+        address = server.bind_tcp("127.0.0.1", 0)
+        spawn { server.listen }
+        Fiber.yield
+
+        begin
+          session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+          sse_table = Querious::Connectors::SseSourceTable.new(
+            "http://127.0.0.1:#{address.port}/events",
+            tick_schema,
+            reconnect: true,
+            max_reconnects: 4,
+            reconnect_delay: 10.milliseconds,
+          )
+          session.register_table("sse_reconnect", sse_table)
+
+          batches = session.collect(session.sql("SELECT seq, price FROM sse_reconnect LIMIT 5"))
+          seqs = [] of Int64
+          begin
+            batches.each do |b|
+              s_col = b["seq"].as(Querious::Columnar::Int64Array)
+              b.row_count.times { |i| seqs << s_col[i].not_nil! }
+            end
+          ensure
+            batches.each(&.release)
+          end
+
+          seqs.should eq([1_i64, 2_i64, 3_i64, 4_i64, 5_i64])
+          received_last_ids.should eq([nil, "2", "4"])
+        ensure
+          server.close
+        end
+      end
+    end
+
     it "streams WebSocket JSON frames from an HTTP::WebSocketHandler into a SQL LIMIT query" do
       with_checked_pool do |pool|
         ws_handler = HTTP::WebSocketHandler.new do |ws, _ctx|
