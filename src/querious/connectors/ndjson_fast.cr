@@ -1,18 +1,50 @@
 require "json"
 require "querious-engine"
+require "./compression"
 require "./csv_fast"
 
 module Querious
   module Connectors
+    # Collects parsed `JSON::Any?` values for nested `Struct` / `List` columns
+    # inside `FastNdjsonBatchBuilder` and materializes them cleanly on `#finish`.
+    class NestedJsonColumnBuilder
+      @dt : Columnar::DataType
+      @pool : Columnar::MemoryPool
+      @values : Array(JSON::Any?)
+
+      def initialize(@dt : Columnar::DataType, capacity : Int32, @pool : Columnar::MemoryPool)
+        @values = Array(JSON::Any?).new(capacity)
+      end
+
+      def append(val : JSON::Any?) : Nil
+        @values << val
+      end
+
+      def append_null : Nil
+        @values << nil
+      end
+
+      def finish : Columnar::ColumnArray
+        NdjsonCodec.build_column_from_values(@values, @dt, @pool)
+      end
+
+      def release : Nil
+        @values.clear
+      end
+    end
+
     # Zero-allocation streaming byte-slice NDJSON parser populating off-GC columnar
-    # builders directly without constructing intermediate `JSON::Any` DOM hashes.
+    # builders directly without constructing intermediate `JSON::Any` DOM hashes
+    # for scalar columns, and supporting nested `StructArray` & `ListArray` columns.
     class FastNdjsonBatchBuilder
       private enum ColKind : UInt8
         Int8
         Int16
         Int32
+        Date32
         Int64
         Timestamp
+        Duration
         Uint8
         Uint16
         Uint32
@@ -21,6 +53,7 @@ module Querious
         Float64
         Boolean
         Utf8View
+        Nested
       end
 
       private alias AnyBuilder = Columnar::PrimitiveArrayBuilder(Int8) |
@@ -34,7 +67,8 @@ module Querious
                                  Columnar::PrimitiveArrayBuilder(Float32) |
                                  Columnar::PrimitiveArrayBuilder(Float64) |
                                  FastBooleanArrayBuilder |
-                                 Columnar::Utf8ViewArrayBuilder
+                                 Columnar::Utf8ViewArrayBuilder |
+                                 NestedJsonColumnBuilder
 
       getter row_count : Int32 = 0
 
@@ -56,7 +90,9 @@ module Querious
       @row_str_ptr : Array(Pointer(UInt8))
       @row_str_len : Array(Int32)
       @row_str_owned : Array(String?)
+      @row_nested : Array(JSON::Any?)
       @has_owned_str : Bool = false
+      @has_nested : Bool = false
 
       def initialize(@schema : Columnar::Schema, capacity : Int32, @pool : Columnar::MemoryPool)
         @num_cols = @schema.size
@@ -73,11 +109,12 @@ module Querious
         @col_kinds = Array(ColKind).new(@num_cols) do |i|
           dt = @col_types[i]
           case dt.kind
-          when .int8?            then ColKind::Int8
-          when .int16?           then ColKind::Int16
-          when .int32?, .date32? then ColKind::Int32
-          when .int64?, .duration?
-            ColKind::Int64
+          when .int8?      then ColKind::Int8
+          when .int16?     then ColKind::Int16
+          when .int32?     then ColKind::Int32
+          when .date32?    then ColKind::Date32
+          when .int64?     then ColKind::Int64
+          when .duration?  then ColKind::Duration
           when .timestamp? then ColKind::Timestamp
           when .uint8?     then ColKind::Uint8
           when .uint16?    then ColKind::Uint16
@@ -87,6 +124,8 @@ module Querious
           when .float64?   then ColKind::Float64
           when .boolean?   then ColKind::Boolean
           when .utf8_view? then ColKind::Utf8View
+          when .struct?, .list?
+            ColKind::Nested
           else
             raise UnsupportedError.new("NdjsonCodec does not support column type #{dt}")
           end
@@ -101,9 +140,9 @@ module Querious
               @builders << Columnar::PrimitiveArrayBuilder(Int8).new(capacity, pool: @pool, data_type: dt)
             when .int16?
               @builders << Columnar::PrimitiveArrayBuilder(Int16).new(capacity, pool: @pool, data_type: dt)
-            when .int32?
+            when .int32?, .date32?
               @builders << Columnar::PrimitiveArrayBuilder(Int32).new(capacity, pool: @pool, data_type: dt)
-            when .int64?, .timestamp?
+            when .int64?, .timestamp?, .duration?
               @builders << Columnar::PrimitiveArrayBuilder(Int64).new(capacity, pool: @pool, data_type: dt)
             when .uint8?
               @builders << Columnar::PrimitiveArrayBuilder(UInt8).new(capacity, pool: @pool, data_type: dt)
@@ -121,6 +160,8 @@ module Querious
               @builders << FastBooleanArrayBuilder.new(capacity, @pool)
             when .utf8_view?
               @builders << Columnar::Utf8ViewArrayBuilder.new(capacity, pool: @pool)
+            when .nested?
+              @builders << NestedJsonColumnBuilder.new(dt, capacity, @pool)
             end
           end
         rescue ex
@@ -136,10 +177,12 @@ module Querious
         @row_str_ptr = Array(Pointer(UInt8)).new(@num_cols, Pointer(UInt8).null)
         @row_str_len = Array(Int32).new(@num_cols, 0)
         @row_str_owned = Array(String?).new(@num_cols, nil)
+        @row_nested = Array(JSON::Any?).new(@num_cols, nil)
       end
 
-      # Parses a single NDJSON line from raw bytes. Returns `true` if a row was
-      # appended, `false` if the line was blank/whitespace-only.
+      # Parses a single JSON object from raw bytes. Returns `true` if a row was
+      # appended, `false` if the slice was blank/whitespace-only.
+      # Atomic: if any parse or cast error is raised, no builder is mutated.
       def parse_line(ptr : Pointer(UInt8), len : Int32) : Bool
         pos = skip_ws(ptr, 0, len)
         return false if pos >= len
@@ -156,8 +199,14 @@ module Querious
           @row_str_owned.fill(nil)
           @has_owned_str = false
         end
+        if @has_nested
+          @row_nested.fill(nil)
+          @has_nested = false
+        end
 
         if pos < len && ptr[pos] == '}'.ord.to_u8
+          pos = skip_ws(ptr, pos + 1, len)
+          raise JSON::ParseException.new("Unexpected trailing content after JSON object", 1, pos + 1) if pos < len
           commit_row
           return true
         end
@@ -192,6 +241,8 @@ module Querious
           if b == ','.ord.to_u8
             pos = skip_ws(ptr, pos + 1, len)
           elsif b == '}'.ord.to_u8
+            pos = skip_ws(ptr, pos + 1, len)
+            raise JSON::ParseException.new("Unexpected trailing content after JSON object", 1, pos + 1) if pos < len
             break
           else
             raise JSON::ParseException.new("Expected ',' or '}' in JSON object", 1, pos + 1)
@@ -229,8 +280,6 @@ module Querious
         pos
       end
 
-      # Scans from byte after opening `"` to byte AFTER closing `"`.
-      # Returns `{next_pos, had_escape}`.
       @[AlwaysInline]
       private def scan_string_end(ptr : Pointer(UInt8), start : Int32, len : Int32) : {Int32, Bool}
         pos = start
@@ -338,7 +387,6 @@ module Querious
       @[AlwaysInline]
       private def parse_field_value(col_idx : Int32, ptr : Pointer(UInt8), pos : Int32, len : Int32) : Int32
         b = ptr[pos]
-        # Fast null check
         if b == 'n'.ord.to_u8
           raise JSON::ParseException.new("Invalid JSON literal", 1, pos + 1) unless pos + 4 <= len && ptr[pos + 1] == 'u'.ord.to_u8 && ptr[pos + 2] == 'l'.ord.to_u8 && ptr[pos + 3] == 'l'.ord.to_u8
           @row_valid[col_idx] = false
@@ -349,6 +397,16 @@ module Querious
         case kind
         when .int64?, .int32?, .int16?, .int8?
           val, next_pos = parse_signed_int_value(ptr, pos, len)
+          @row_i64[col_idx] = val
+          @row_valid[col_idx] = true
+          next_pos
+        when .date32?
+          val, next_pos = parse_date32_value(ptr, pos, len)
+          @row_i64[col_idx] = val.to_i64
+          @row_valid[col_idx] = true
+          next_pos
+        when .duration?
+          val, next_pos = parse_duration_value(ptr, pos, len, @col_types[col_idx])
           @row_i64[col_idx] = val
           @row_valid[col_idx] = true
           next_pos
@@ -398,6 +456,13 @@ module Querious
           @row_i64[col_idx] = val
           @row_valid[col_idx] = true
           next_pos
+        when .nested?
+          end_pos = skip_json_value(ptr, pos, len)
+          parsed = JSON.parse(String.new(ptr + pos, end_pos - pos))
+          @row_nested[col_idx] = parsed
+          @has_nested = true
+          @row_valid[col_idx] = true
+          end_pos
         else
           raise UnsupportedError.new("Unsupported NDJSON column kind: #{kind}")
         end
@@ -496,6 +561,39 @@ module Querious
         end
       end
 
+      private def parse_date32_value(ptr : Pointer(UInt8), pos : Int32, len : Int32) : {Int32, Int32}
+        b = ptr[pos]
+        if (b >= '0'.ord.to_u8 && b <= '9'.ord.to_u8) || b == '-'.ord.to_u8
+          end_pos, is_float = scan_number_end(ptr, pos, len)
+          val = is_float ? FastParse.parse_f64(ptr + pos, end_pos - pos).to_i32 : FastParse.parse_i64(ptr + pos, end_pos - pos).to_i32
+          {val, end_pos}
+        elsif b == '"'.ord.to_u8
+          end_pos, escaped = scan_string_end(ptr, pos + 1, len)
+          s = escaped ? decode_json_string(ptr + pos, end_pos - pos) : String.new(ptr + pos + 1, (end_pos - 1) - (pos + 1))
+          {FastParse.parse_date32_str(s), end_pos}
+        else
+          end_pos = skip_json_value(ptr, pos, len)
+          raise CastError.new("Cannot cast JSON value #{String.new(ptr + pos, end_pos - pos)} to Date32")
+        end
+      end
+
+      private def parse_duration_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Columnar::DataType) : {Int64, Int32}
+        b = ptr[pos]
+        if (b >= '0'.ord.to_u8 && b <= '9'.ord.to_u8) || b == '-'.ord.to_u8
+          end_pos, is_float = scan_number_end(ptr, pos, len)
+          val = is_float ? FastParse.parse_f64(ptr + pos, end_pos - pos).to_i64 : FastParse.parse_i64(ptr + pos, end_pos - pos)
+          {val, end_pos}
+        elsif b == '"'.ord.to_u8
+          end_pos, escaped = scan_string_end(ptr, pos + 1, len)
+          s = escaped ? decode_json_string(ptr + pos, end_pos - pos) : String.new(ptr + pos + 1, (end_pos - 1) - (pos + 1))
+          slice = s.to_slice
+          {FastParse.parse_duration(slice.to_unsafe, slice.size, dt), end_pos}
+        else
+          end_pos = skip_json_value(ptr, pos, len)
+          raise CastError.new("Cannot cast JSON value #{String.new(ptr + pos, end_pos - pos)} to Duration")
+        end
+      end
+
       private def parse_timestamp_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Columnar::DataType) : {Int64, Int32}
         b = ptr[pos]
         if (b >= '0'.ord.to_u8 && b <= '9'.ord.to_u8) || b == '-'.ord.to_u8
@@ -505,17 +603,7 @@ module Querious
         elsif b == '"'.ord.to_u8
           end_pos, escaped = scan_string_end(ptr, pos + 1, len)
           s = escaped ? decode_json_string(ptr + pos, end_pos - pos) : String.new(ptr + pos + 1, (end_pos - 1) - (pos + 1))
-          if num = s.to_i64?
-            return {num, end_pos}
-          end
-          t = Time.parse_rfc3339(s)
-          ts = case dt.time_unit
-               when Columnar::TimeUnit::Second      then t.to_unix.to_i64
-               when Columnar::TimeUnit::Millisecond then t.to_unix_ms.to_i64
-               when Columnar::TimeUnit::Microsecond then (t.to_unix_ns // 1_000).to_i64
-               else                                      t.to_unix_ns.to_i64
-               end
-          {ts, end_pos}
+          {FastParse.parse_timestamp_str(s, dt), end_pos}
         else
           end_pos = skip_json_value(ptr, pos, len)
           raise CastError.new("Cannot cast JSON value #{String.new(ptr + pos, end_pos - pos)} to Timestamp")
@@ -530,10 +618,10 @@ module Querious
           valid = @row_valid[i]
           builder = @builders[i]
           case @col_kinds[i]
-          when .int64?, .timestamp?
+          when .int64?, .timestamp?, .duration?
             b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64))
             valid ? b.append(@row_i64[i]) : b.append_null
-          when .int32?
+          when .int32?, .date32?
             b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32))
             valid ? b.append(@row_i64[i].to_i32) : b.append_null
           when .int16?
@@ -570,6 +658,9 @@ module Querious
             else
               b.append_null
             end
+          when .nested?
+            b = builder.unsafe_as(NestedJsonColumnBuilder)
+            valid ? b.append(@row_nested[i]) : b.append_null
           end
           i += 1
         end
@@ -577,9 +668,11 @@ module Querious
       end
     end
 
-    # Pull-based zero-allocation streaming NDJSON batch reader for bounded `NdjsonScanExec`.
+    # Pull-based zero-allocation streaming NDJSON / JSON-array / multiline JSON batch reader
+    # with transparent Gzip/Zstd decompression and malformed-row skip/error-limit support.
     class FastNdjsonBatchStream < RecordBatchStream
       getter schema : Columnar::Schema
+      getter error_count : Int64 = 0_i64
 
       @io : IO?
       @slice : Bytes = Bytes.empty
@@ -594,6 +687,10 @@ module Querious
       @fetch : Int64?
       @pool : Columnar::MemoryPool
       @cancel : CancellationToken
+      @multiline : Bool
+      @in_array_mode : Bool = false
+      @on_error : Symbol
+      @max_errors : Int64?
       @emitted : Int64 = 0_i64
       @wm_sent : Bool = false
       @closed : Bool = false
@@ -606,8 +703,12 @@ module Querious
         @fetch : Int64?,
         @pool : Columnar::MemoryPool,
         @cancel : CancellationToken,
+        compression : FileCompression = FileCompression::Auto,
+        @multiline : Bool = false,
+        @on_error : Symbol = :fail,
+        @max_errors : Int64? = nil,
       )
-        io = store.open_read_io(path)
+        io = CompressionIO.open_read_io(store, path, compression)
         @io = io
         if io.is_a?(IO::Memory)
           @is_memory = true
@@ -621,6 +722,9 @@ module Querious
           @buf_end = 0
           refill_buffer
         end
+
+        # Auto-detect leading `[` for top-level JSON arrays (`[...]`)
+        detect_array_mode
       end
 
       def next_message : StreamMessage
@@ -645,10 +749,21 @@ module Querious
         builder = FastNdjsonBatchBuilder.new(@schema, Math.min(max_rows, 8_192), @pool)
         begin
           while builder.row_count < max_rows
-            line_info = next_line_slice
-            break unless line_info
-            line_ptr, line_len = line_info
-            builder.parse_line(line_ptr, line_len)
+            item_info = (@multiline || @in_array_mode) ? next_json_object_slice : next_line_slice
+            break unless item_info
+            item_ptr, item_len = item_info
+            if @on_error == :skip
+              begin
+                builder.parse_line(item_ptr, item_len)
+              rescue ex
+                @error_count += 1_i64
+                if (lim = @max_errors) && @error_count > lim
+                  raise ex
+                end
+              end
+            else
+              builder.parse_line(item_ptr, item_len)
+            end
           end
 
           if builder.row_count == 0
@@ -683,6 +798,41 @@ module Querious
         EndOfStream.new
       end
 
+      private def detect_array_mode : Nil
+        return if @eof
+        if @is_memory
+          total = @slice.size
+          while @pos < total && FastParse.ascii_space?(@slice[@pos])
+            @pos += 1
+          end
+          if @pos >= total
+            @eof = true
+          elsif @slice[@pos] == '['.ord.to_u8
+            @in_array_mode = true
+            @pos += 1
+          end
+        else
+          loop do
+            while @buf_start < @buf_end && FastParse.ascii_space?(@read_buf[@buf_start])
+              @buf_start += 1
+            end
+            if @buf_start < @buf_end
+              if @read_buf[@buf_start] == '['.ord.to_u8
+                @in_array_mode = true
+                @buf_start += 1
+              end
+              return
+            end
+            prev = @buf_end
+            refill_buffer
+            if @buf_end == prev && @buf_start >= @buf_end
+              @eof = true
+              return
+            end
+          end
+        end
+      end
+
       private def refill_buffer : Nil
         io = @io
         unless io
@@ -707,6 +857,158 @@ module Querious
           @eof = true if @buf_end == 0
         else
           @buf_end += n
+        end
+      end
+
+      # Streams one balanced top-level JSON object `{...}` (supports pretty-printed multiline
+      # JSON objects and top-level JSON arrays `[ {...}, {...} ]`).
+      private def next_json_object_slice : {Pointer(UInt8), Int32}?
+        if @is_memory
+          total = @slice.size
+          ptr = @slice.to_unsafe
+          while @pos < total
+            b = ptr[@pos]
+            if FastParse.ascii_space?(b) || (@in_array_mode && b == ','.ord.to_u8)
+              @pos += 1
+            elsif @in_array_mode && b == ']'.ord.to_u8
+              @pos = total
+              @eof = true
+              return nil
+            else
+              break
+            end
+          end
+          if @pos >= total
+            @eof = true
+            return nil
+          end
+
+          start = @pos
+          if ptr[start] != '{'.ord.to_u8
+            # Non-object element: advance to next comma/closing bracket/newline so caller reports/skips error cleanly
+            while @pos < total && ptr[@pos] != ','.ord.to_u8 && ptr[@pos] != ']'.ord.to_u8 && ptr[@pos] != '\n'.ord.to_u8
+              @pos += 1
+            end
+            return {ptr + start, @pos - start}
+          end
+
+          depth = 0
+          in_str = false
+          esc = false
+          while @pos < total
+            b = ptr[@pos]
+            @pos += 1
+            if in_str
+              if esc
+                esc = false
+              elsif b == '\\'.ord.to_u8
+                esc = true
+              elsif b == '"'.ord.to_u8
+                in_str = false
+              end
+            else
+              case b
+              when '"'.ord.to_u8 then in_str = true
+              when '{'.ord.to_u8 then depth += 1
+              when '}'.ord.to_u8
+                depth -= 1
+                if depth == 0
+                  @eof = true if @pos >= total
+                  return {ptr + start, @pos - start}
+                end
+              end
+            end
+          end
+
+          @eof = true
+          {ptr + start, @pos - start}
+        else
+          # Skip leading whitespace / commas
+          loop do
+            while @buf_start < @buf_end
+              b = @read_buf[@buf_start]
+              if FastParse.ascii_space?(b) || (@in_array_mode && b == ','.ord.to_u8)
+                @buf_start += 1
+              elsif @in_array_mode && b == ']'.ord.to_u8
+                @buf_start = @buf_end
+                @eof = true
+                return nil
+              else
+                break
+              end
+            end
+            break if @buf_start < @buf_end
+            prev = @buf_end
+            refill_buffer
+            if @buf_end == prev && @buf_start >= @buf_end
+              @eof = true
+              return nil
+            end
+          end
+
+          scan_off = 0
+          depth = 0
+          in_str = false
+          esc = false
+          is_obj = @read_buf[@buf_start] == '{'.ord.to_u8
+
+          loop do
+            avail = @buf_end - @buf_start
+            ptr = @read_buf.to_unsafe + @buf_start
+            unless is_obj
+              i = scan_off
+              while i < avail
+                b = ptr[i]
+                if b == ','.ord.to_u8 || b == ']'.ord.to_u8 || b == '\n'.ord.to_u8
+                  @buf_start += i
+                  return {ptr, i}
+                end
+                i += 1
+              end
+              scan_off = avail
+            else
+              i = scan_off
+              while i < avail
+                b = ptr[i]
+                i += 1
+                if in_str
+                  if esc
+                    esc = false
+                  elsif b == '\\'.ord.to_u8
+                    esc = true
+                  elsif b == '"'.ord.to_u8
+                    in_str = false
+                  end
+                else
+                  case b
+                  when '"'.ord.to_u8 then in_str = true
+                  when '{'.ord.to_u8 then depth += 1
+                  when '}'.ord.to_u8
+                    depth -= 1
+                    if depth == 0
+                      @buf_start += i
+                      return {ptr, i}
+                    end
+                  end
+                end
+              end
+              scan_off = avail
+            end
+
+            prev_avail = @buf_end - @buf_start
+            refill_buffer
+            if (@buf_end - @buf_start) == prev_avail
+              rem = @buf_end - @buf_start
+              if rem > 0
+                ptr = @read_buf.to_unsafe + @buf_start
+                @buf_start = @buf_end
+                @eof = true
+                return {ptr, rem}
+              end
+              @eof = true
+              return nil
+            end
+          end
         end
       end
 

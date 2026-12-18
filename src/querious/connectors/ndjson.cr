@@ -12,18 +12,32 @@ module Querious
 
       # Parses an enumerable of NDJSON lines into a single `RecordBatch` matching
       # `schema`. Blank lines are skipped; missing or `null` JSON fields become
-      # columnar NULLs.
+      # columnar NULLs. Supports `on_error: :fail | :skip` and `max_errors`.
       def parse_lines(
         lines : Enumerable(String),
         schema : Columnar::Schema,
         pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
+        on_error : Symbol = :fail,
+        max_errors : Int64? = nil,
       ) : Columnar::RecordBatch
         init_cap = lines.is_a?(Indexable) ? Math.max(lines.size, 16) : 64
         parser = FastNdjsonBatchBuilder.new(schema, init_cap, pool)
+        err_count = 0_i64
         begin
           lines.each do |raw_line|
             slice = raw_line.to_slice
-            parser.parse_line(slice.to_unsafe, slice.size)
+            if on_error == :skip
+              begin
+                parser.parse_line(slice.to_unsafe, slice.size)
+              rescue ex
+                err_count += 1_i64
+                if (lim = max_errors) && err_count > lim
+                  raise ex
+                end
+              end
+            else
+              parser.parse_line(slice.to_unsafe, slice.size)
+            end
           end
           parser.finish
         rescue ex
@@ -73,7 +87,9 @@ module Querious
         Int8
         Int16
         Int32
+        Date32
         Int64
+        Timestamp
         Uint8
         Uint16
         Uint32
@@ -82,11 +98,14 @@ module Querious
         Float64
         Boolean
         Utf8View
+        Struct
+        List
         Fallback
       end
 
       private struct WriteColSpec
         getter col : Columnar::ColumnArray
+        getter dt : Columnar::DataType
         getter kind : WriteColKind
         getter prefix : Bytes
         getter? is_const : Bool
@@ -94,6 +113,7 @@ module Querious
 
         def initialize(
           @col : Columnar::ColumnArray,
+          @dt : Columnar::DataType,
           @kind : WriteColKind,
           @prefix : Bytes,
           @is_const : Bool,
@@ -112,6 +132,7 @@ module Querious
           write_json_string_bytes(prefix_io, fields[idx].name.to_slice)
           prefix_io.write_byte(':'.ord.to_u8)
 
+          dt = fields[idx].data_type
           raw_col = cols[idx]
           is_const = false
           eff_col = raw_col
@@ -123,8 +144,8 @@ module Querious
           kind = case eff_col
                  when Columnar::Int8Array     then WriteColKind::Int8
                  when Columnar::Int16Array    then WriteColKind::Int16
-                 when Columnar::Int32Array    then WriteColKind::Int32
-                 when Columnar::Int64Array    then WriteColKind::Int64
+                 when Columnar::Int32Array    then dt.kind.date32? ? WriteColKind::Date32 : WriteColKind::Int32
+                 when Columnar::Int64Array    then dt.kind.timestamp? ? WriteColKind::Timestamp : WriteColKind::Int64
                  when Columnar::UInt8Array    then WriteColKind::Uint8
                  when Columnar::UInt16Array   then WriteColKind::Uint16
                  when Columnar::UInt32Array   then WriteColKind::Uint32
@@ -133,9 +154,11 @@ module Querious
                  when Columnar::Float64Array  then WriteColKind::Float64
                  when Columnar::BooleanArray  then WriteColKind::Boolean
                  when Columnar::Utf8ViewArray then WriteColKind::Utf8View
+                 when Columnar::StructArray   then WriteColKind::Struct
+                 when Columnar::ListArray     then WriteColKind::List
                  else                              WriteColKind::Fallback
                  end
-          WriteColSpec.new(eff_col, kind, prefix_io.to_slice, is_const, has_nulls)
+          WriteColSpec.new(eff_col, dt, kind, prefix_io.to_slice, is_const, has_nulls)
         end
       end
 
@@ -237,8 +260,16 @@ module Querious
           case spec.kind
           when .int64?
             write_i64_ascii(buf, col.unsafe_as(Columnar::Int64Array).values_ptr[row])
+          when .timestamp?
+            buf.write_byte('"'.ord.to_u8)
+            FastParse.format_timestamp(col.unsafe_as(Columnar::Int64Array).values_ptr[row], spec.dt, buf)
+            buf.write_byte('"'.ord.to_u8)
           when .int32?
             write_i64_ascii(buf, col.unsafe_as(Columnar::Int32Array).values_ptr[row].to_i64)
+          when .date32?
+            buf.write_byte('"'.ord.to_u8)
+            FastParse.format_date32(col.unsafe_as(Columnar::Int32Array).values_ptr[row], buf)
+            buf.write_byte('"'.ord.to_u8)
           when .int16?
             write_i64_ascii(buf, col.unsafe_as(Columnar::Int16Array).values_ptr[row].to_i64)
           when .int8?
@@ -269,11 +300,91 @@ module Querious
             buf.write(col.unsafe_as(Columnar::BooleanArray).raw_value(row) ? TRUE_JSON_BYTES : FALSE_JSON_BYTES)
           when .utf8_view?
             write_json_string_bytes(buf, col.unsafe_as(Columnar::Utf8ViewArray).raw_bytes(row))
+          when .struct?
+            write_col_value_json(buf, col, spec.dt, row)
+          when .list?
+            write_col_value_json(buf, col, spec.dt, row)
           else
             raise UnsupportedError.new("NdjsonCodec cannot serialize column type #{col.class}")
           end
         end
         buf.write(END_OBJ_NL_BYTES)
+      end
+
+      # Recursively writes any columnar value (including nested StructArray, ListArray,
+      # ConstantArray, Timestamp, Date32) into `buf` as JSON.
+      private def write_col_value_json(buf : IO::Memory, raw_col : Columnar::ColumnArray, dt : Columnar::DataType, phys_row : Int32) : Nil
+        col = raw_col
+        row = phys_row
+        while col.is_a?(Columnar::ConstantArray)
+          col = col.value
+          row = 0
+        end
+        if col.null?(row)
+          buf.write(NULL_JSON_BYTES)
+          return
+        end
+
+        case col
+        when Columnar::Int8Array   then write_i64_ascii(buf, col.raw_value(row).to_i64)
+        when Columnar::Int16Array  then write_i64_ascii(buf, col.raw_value(row).to_i64)
+        when Columnar::Int32Array
+          if dt.kind.date32?
+            buf.write_byte('"'.ord.to_u8)
+            FastParse.format_date32(col.raw_value(row), buf)
+            buf.write_byte('"'.ord.to_u8)
+          else
+            write_i64_ascii(buf, col.raw_value(row).to_i64)
+          end
+        when Columnar::Int64Array
+          if dt.kind.timestamp?
+            buf.write_byte('"'.ord.to_u8)
+            FastParse.format_timestamp(col.raw_value(row), dt, buf)
+            buf.write_byte('"'.ord.to_u8)
+          else
+            write_i64_ascii(buf, col.raw_value(row))
+          end
+        when Columnar::UInt8Array  then write_u64_ascii(buf, col.raw_value(row).to_u64)
+        when Columnar::UInt16Array then write_u64_ascii(buf, col.raw_value(row).to_u64)
+        when Columnar::UInt32Array then write_u64_ascii(buf, col.raw_value(row).to_u64)
+        when Columnar::UInt64Array then write_u64_ascii(buf, col.raw_value(row))
+        when Columnar::Float32Array
+          v = col.raw_value(row)
+          v.finite? ? (buf << v) : buf.write(NULL_JSON_BYTES)
+        when Columnar::Float64Array
+          v = col.raw_value(row)
+          v.finite? ? (buf << v) : buf.write(NULL_JSON_BYTES)
+        when Columnar::BooleanArray
+          buf.write(col.raw_value(row) ? TRUE_JSON_BYTES : FALSE_JSON_BYTES)
+        when Columnar::Utf8ViewArray
+          write_json_string_bytes(buf, col.raw_bytes(row))
+        when Columnar::StructArray
+          buf.write_byte('{'.ord.to_u8)
+          cnames = col.field_names
+          ctypes = dt.child_types
+          col.children.each_with_index do |child, ci|
+            buf.write_byte(','.ord.to_u8) if ci > 0
+            write_json_string_bytes(buf, cnames[ci].to_slice)
+            buf.write_byte(':'.ord.to_u8)
+            cdt = ctypes ? ctypes[ci] : child.data_type
+            write_col_value_json(buf, child, cdt, row)
+          end
+          buf.write_byte('}'.ord.to_u8)
+        when Columnar::ListArray
+          buf.write_byte('['.ord.to_u8)
+          offs = col.offsets_ptr
+          start_off = offs[col.offset + row]
+          end_off = offs[col.offset + row + 1]
+          elem_dt = dt.child_types.try(&.first?) || col.values.data_type
+          vals = col.values
+          (start_off...end_off).each_with_index do |elem_idx, k|
+            buf.write_byte(','.ord.to_u8) if k > 0
+            write_col_value_json(buf, vals, elem_dt, elem_idx)
+          end
+          buf.write_byte(']'.ord.to_u8)
+        else
+          raise UnsupportedError.new("NdjsonCodec cannot serialize column type #{col.class}")
+        end
       end
 
       # Writes every logical row of `batch` (respecting `SelectionVector`) to
@@ -304,35 +415,19 @@ module Querious
       end
 
       # Writes a single row at physical index `r` as a JSON object (without trailing newline).
+      # Unwraps `ConstantArray`, formats `Timestamp`/`Date32` as ISO-8601, and recursively
+      # encodes nested `StructArray` and `ListArray` columns.
       def write_row(io : IO, batch : Columnar::RecordBatch, r : Int32) : Nil
-        JSON.build(io) do |json|
-          json.object do
-            batch.schema.fields.each_with_index do |field, c_idx|
-              col = batch[c_idx]
-              if col.null?(r)
-                json.field(field.name, nil)
-              else
-                case col
-                when Columnar::Int8Array    then json.field(field.name, col.raw_value(r))
-                when Columnar::Int16Array   then json.field(field.name, col.raw_value(r))
-                when Columnar::Int32Array   then json.field(field.name, col.raw_value(r))
-                when Columnar::Int64Array   then json.field(field.name, col.raw_value(r))
-                when Columnar::UInt8Array   then json.field(field.name, col.raw_value(r))
-                when Columnar::UInt16Array  then json.field(field.name, col.raw_value(r))
-                when Columnar::UInt32Array  then json.field(field.name, col.raw_value(r))
-                when Columnar::UInt64Array  then json.field(field.name, col.raw_value(r))
-                when Columnar::Float32Array then json.field(field.name, col.raw_value(r))
-                when Columnar::Float64Array then json.field(field.name, col.raw_value(r))
-                when Columnar::BooleanArray then json.field(field.name, col.raw_value(r))
-                when Columnar::Utf8ViewArray
-                  json.field(field.name, String.new(col.raw_bytes(r)))
-                else
-                  raise UnsupportedError.new("NdjsonCodec cannot serialize column type #{col.class}")
-                end
-              end
-            end
-          end
+        buf = IO::Memory.new(256)
+        buf.write_byte('{'.ord.to_u8)
+        batch.schema.fields.each_with_index do |field, c_idx|
+          buf.write_byte(','.ord.to_u8) if c_idx > 0
+          write_json_string_bytes(buf, field.name.to_slice)
+          buf.write_byte(':'.ord.to_u8)
+          write_col_value_json(buf, batch[c_idx], field.data_type, r)
         end
+        buf.write_byte('}'.ord.to_u8)
+        io.write(buf.to_slice)
       end
 
       # Serializes a single row at physical index `r` to a JSON object string.
@@ -376,20 +471,82 @@ module Querious
         Columnar::Schema.new(fields)
       end
 
-      # Infers schema by reading up to `sample_rows` non-empty lines from an `ObjectStore`.
+      # Infers schema by reading up to `sample_rows` JSON objects from an `ObjectStore`.
+      # Supports transparent Gzip/Zstd decompression, top-level JSON arrays (`[...]`),
+      # and pretty-printed multiline JSON (`multiline: true`).
       def infer_schema(
         store : IOStore::ObjectStore,
         path : String,
         sample_rows : Int32 = 100,
+        compression : FileCompression = FileCompression::Auto,
+        multiline : Bool = false,
       ) : Columnar::Schema
         samples = [] of String
-        store.open_read(path) do |io|
-          while samples.size < sample_rows
-            line = io.gets
-            break unless line
-            stripped = line.strip
-            next if stripped.empty?
-            samples << stripped
+        CompressionIO.with_reader(store, path, compression) do |io|
+          # Peek first non-whitespace byte to auto-detect top-level JSON array `[`
+          first_byte : UInt8? = nil
+          while b = io.read_byte
+            next if FastParse.ascii_space?(b)
+            first_byte = b
+            break
+          end
+          return Columnar::Schema.new([] of Columnar::Field) unless first_byte
+
+          is_array = first_byte == '['.ord.to_u8
+          if multiline || is_array
+            # Read balanced JSON objects incrementally
+            buf = IO::Memory.new
+            cur_byte : UInt8? = is_array ? io.read_byte : first_byte
+            while samples.size < sample_rows && cur_byte
+              b = cur_byte
+              if FastParse.ascii_space?(b) || (is_array && b == ','.ord.to_u8)
+                cur_byte = io.read_byte
+                next
+              end
+              break if is_array && b == ']'.ord.to_u8
+              break unless b == '{'.ord.to_u8
+
+              buf.clear
+              buf.write_byte(b)
+              depth = 1
+              in_str = false
+              esc = false
+              while depth > 0 && (nb = io.read_byte)
+                buf.write_byte(nb)
+                if in_str
+                  if esc
+                    esc = false
+                  elsif nb == '\\'.ord.to_u8
+                    esc = true
+                  elsif nb == '"'.ord.to_u8
+                    in_str = false
+                  end
+                else
+                  case nb
+                  when '"'.ord.to_u8 then in_str = true
+                  when '{'.ord.to_u8 then depth += 1
+                  when '}'.ord.to_u8 then depth -= 1
+                  end
+                end
+              end
+              samples << buf.to_s if depth == 0
+              cur_byte = io.read_byte
+            end
+          else
+            # Fast line-delimited mode: prepend first_byte to first line
+            rest = io.gets || ""
+            first_line = String.build(1 + rest.bytesize) do |sb|
+              sb.write_byte(first_byte)
+              sb << rest
+            end.strip
+            samples << first_line unless first_line.empty?
+            while samples.size < sample_rows
+              line = io.gets
+              break unless line
+              stripped = line.strip
+              next if stripped.empty?
+              samples << stripped
+            end
           end
         end
         infer_schema(samples)
@@ -401,7 +558,27 @@ module Querious
         when Int64   then Columnar::DataType.int64
         when Float64 then Columnar::DataType.float64
         when String  then Columnar::DataType.utf8_view
-        else              Columnar::DataType.utf8_view
+        when Array(JSON::Any)
+          elem_dt : Columnar::DataType? = nil
+          raw.each do |el|
+            er = el.raw
+            next if er.nil?
+            elem_dt = merge_inferred_types(elem_dt, infer_json_type(er))
+          end
+          Columnar::DataType.list(elem_dt || Columnar::DataType.utf8_view)
+        when Hash(String, JSON::Any)
+          if raw.empty?
+            Columnar::DataType.utf8_view
+          else
+            pairs = Array({String, Columnar::DataType}).new(raw.size)
+            raw.each do |k, v|
+              vr = v.raw
+              pairs << {k, vr.nil? ? Columnar::DataType.utf8_view : infer_json_type(vr)}
+            end
+            Columnar::DataType.struct_type(pairs)
+          end
+        else
+          Columnar::DataType.utf8_view
         end
       end
 
@@ -418,6 +595,37 @@ module Querious
           return Columnar::DataType.float64
         end
 
+        # Merge List element types
+        if existing.kind.list? && incoming.kind.list?
+          e1 = existing.child_types.try(&.first?) || Columnar::DataType.utf8_view
+          e2 = incoming.child_types.try(&.first?) || Columnar::DataType.utf8_view
+          return Columnar::DataType.list(merge_inferred_types(e1, e2))
+        end
+
+        # Merge Struct field sets
+        if existing.kind.struct? && incoming.kind.struct?
+          order = [] of String
+          types = {} of String => Columnar::DataType
+          if (n1 = existing.child_names) && (t1 = existing.child_types)
+            n1.each_with_index do |fn, i|
+              order << fn
+              types[fn] = t1[i]
+            end
+          end
+          if (n2 = incoming.child_names) && (t2 = incoming.child_types)
+            n2.each_with_index do |fn, i|
+              if cur = types[fn]?
+                types[fn] = merge_inferred_types(cur, t2[i])
+              else
+                order << fn
+                types[fn] = t2[i]
+              end
+            end
+          end
+          pairs = order.map { |fn| {fn, types[fn]} }
+          return Columnar::DataType.struct_type(pairs)
+        end
+
         # Fall back to Utf8View for any heterogeneous types
         Columnar::DataType.utf8_view
       end
@@ -429,6 +637,159 @@ module Querious
         val ? val.raw : nil
       end
 
+      # Recursively builds any off-GC `ColumnArray` (including nested `StructArray` and
+      # `ListArray`) from an array of optional `JSON::Any?` values.
+      def build_column_from_values(
+        values : Array(JSON::Any?),
+        dt : Columnar::DataType,
+        pool : Columnar::MemoryPool,
+      ) : Columnar::ColumnArray
+        row_count = values.size
+        case dt.kind
+        when .int8?
+          build_prim_from_values(Int8, values, dt, row_count, pool) { |v| coerce_i64(v).to_i8 }
+        when .int16?
+          build_prim_from_values(Int16, values, dt, row_count, pool) { |v| coerce_i64(v).to_i16 }
+        when .int32?
+          build_prim_from_values(Int32, values, dt, row_count, pool) { |v| coerce_i64(v).to_i32 }
+        when .date32?
+          build_prim_from_values(Int32, values, dt, row_count, pool) { |v| coerce_date32(v) }
+        when .int64?
+          build_prim_from_values(Int64, values, dt, row_count, pool) { |v| coerce_i64(v) }
+        when .duration?
+          build_prim_from_values(Int64, values, dt, row_count, pool) { |v| coerce_duration(v, dt) }
+        when .timestamp?
+          build_prim_from_values(Int64, values, dt, row_count, pool) { |v| coerce_timestamp(v, dt) }
+        when .uint8?
+          build_prim_from_values(UInt8, values, dt, row_count, pool) { |v| coerce_u64(v).to_u8 }
+        when .uint16?
+          build_prim_from_values(UInt16, values, dt, row_count, pool) { |v| coerce_u64(v).to_u16 }
+        when .uint32?
+          build_prim_from_values(UInt32, values, dt, row_count, pool) { |v| coerce_u64(v).to_u32 }
+        when .uint64?
+          build_prim_from_values(UInt64, values, dt, row_count, pool) { |v| coerce_u64(v) }
+        when .float32?
+          build_prim_from_values(Float32, values, dt, row_count, pool) { |v| coerce_f64(v).to_f32 }
+        when .float64?
+          build_prim_from_values(Float64, values, dt, row_count, pool) { |v| coerce_f64(v) }
+        when .boolean?
+          b = FastBooleanArrayBuilder.new(row_count, pool)
+          begin
+            values.each do |val|
+              raw = val.try(&.raw)
+              raw.nil? ? b.append_null : b.append(coerce_bool(raw))
+            end
+            b.finish
+          rescue ex
+            b.release
+            raise ex
+          end
+        when .utf8_view?
+          b = Columnar::Utf8ViewArrayBuilder.new(row_count, pool: pool)
+          begin
+            values.each do |val|
+              raw = val.try(&.raw)
+              if raw.nil?
+                b.append_null
+              elsif raw.is_a?(String)
+                b.append(raw)
+              else
+                b.append(JSON::Any.new(raw).to_json)
+              end
+            end
+            b.finish
+          rescue ex
+            b.release
+            raise ex
+          end
+        when .list?
+          elem_dt = dt.child_types.try(&.first?) || Columnar::DataType.utf8_view
+          flat_elems = [] of JSON::Any?
+          lb = Columnar::ListArrayBuilder.new(row_count, pool: pool)
+          begin
+            values.each do |val|
+              raw = val.try(&.raw)
+              if raw.nil?
+                lb.append_null
+              elsif raw.is_a?(Array(JSON::Any))
+                raw.each { |el| flat_elems << (el.raw.nil? ? nil : el) }
+                lb.append_list(raw.size)
+              else
+                raise CastError.new("Expected JSON array for List column, got #{raw.class}")
+              end
+            end
+            elem_arr = build_column_from_values(flat_elems, elem_dt, pool)
+            lb.finish(elem_arr, dt)
+          rescue ex
+            lb.release
+            raise ex
+          end
+        when .struct?
+          cnames = dt.child_names || [] of String
+          ctypes = dt.child_types || [] of Columnar::DataType
+          any_null = false
+          valid_bits = Array(Bool).new(row_count, true)
+          child_vals = Array(Array(JSON::Any?)).new(cnames.size) { Array(JSON::Any?).new(row_count) }
+
+          values.each_with_index do |val, row_i|
+            raw = val.try(&.raw)
+            if raw.nil?
+              valid_bits[row_i] = false
+              any_null = true
+              cnames.size.times { |ci| child_vals[ci] << nil }
+            elsif raw.is_a?(Hash(String, JSON::Any))
+              cnames.each_with_index do |cname, ci|
+                fv = raw[cname]?
+                child_vals[ci] << (fv && !fv.raw.nil? ? fv : nil)
+              end
+            else
+              raise CastError.new("Expected JSON object for Struct column, got #{raw.class}")
+            end
+          end
+
+          children = Array(Columnar::ColumnArray).new(cnames.size)
+          validity : Columnar::ValidityBitmap? = nil
+          begin
+            cnames.size.times do |ci|
+              children << build_column_from_values(child_vals[ci], ctypes[ci], pool)
+            end
+            validity = any_null ? Columnar::ValidityBitmap.from_bools(valid_bits, pool: pool) : nil
+            Columnar::StructArray.new(cnames.dup, children, row_count, validity, dt)
+          rescue ex
+            children.each(&.release)
+            validity.try(&.release)
+            raise ex
+          end
+        else
+          raise UnsupportedError.new("NdjsonCodec does not support column type #{dt}")
+        end
+      end
+
+      private def build_prim_from_values(
+        type : T.class,
+        values : Array(JSON::Any?),
+        dt : Columnar::DataType,
+        row_count : Int32,
+        pool : Columnar::MemoryPool,
+        & : JSON::Any::Type -> T
+      ) : Columnar::PrimitiveArray(T) forall T
+        b = Columnar::PrimitiveArrayBuilder(T).new(row_count, pool: pool, data_type: dt)
+        begin
+          values.each do |val|
+            raw = val.try(&.raw)
+            if raw.nil?
+              b.append_null
+            else
+              b.append(yield raw)
+            end
+          end
+          b.finish
+        rescue ex
+          b.release
+          raise ex
+        end
+      end
+
       private def build_column(
         objects : Array(JSON::Any),
         key : String,
@@ -436,15 +797,28 @@ module Querious
         row_count : Int32,
         pool : Columnar::MemoryPool,
       ) : Columnar::ColumnArray
+        if dt.kind.list? || dt.kind.struct?
+          vals = Array(JSON::Any?).new(row_count) do |i|
+            h = objects[i].as_h?
+            fv = h ? h[key]? : nil
+            (fv && !fv.raw.nil?) ? fv : nil
+          end
+          return build_column_from_values(vals, dt, pool)
+        end
+
         case dt.kind
         when .int8?
           build_int_column(Int8, objects, key, dt, row_count, pool) { |v| coerce_i64(v).to_i8 }
         when .int16?
           build_int_column(Int16, objects, key, dt, row_count, pool) { |v| coerce_i64(v).to_i16 }
-        when .int32?, .date32?
+        when .int32?
           build_int_column(Int32, objects, key, dt, row_count, pool) { |v| coerce_i64(v).to_i32 }
-        when .int64?, .duration?
+        when .date32?
+          build_int_column(Int32, objects, key, dt, row_count, pool) { |v| coerce_date32(v) }
+        when .int64?
           build_int_column(Int64, objects, key, dt, row_count, pool) { |v| coerce_i64(v) }
+        when .duration?
+          build_int_column(Int64, objects, key, dt, row_count, pool) { |v| coerce_duration(v, dt) }
         when .timestamp?
           build_int_column(Int64, objects, key, dt, row_count, pool) { |v| coerce_timestamp(v, dt) }
         when .uint8?
@@ -588,29 +962,40 @@ module Querious
         end
       end
 
-      private def coerce_timestamp(raw : JSON::Any::Type, dt : Columnar::DataType) : Int64
+      private def coerce_date32(raw : JSON::Any::Type) : Int32
+        case raw
+        when Int64   then raw.to_i32
+        when Float64 then raw.to_i32
+        when String  then FastParse.parse_date32_str(raw)
+        else              raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Date32")
+        end
+      end
+
+      private def coerce_duration(raw : JSON::Any::Type, dt : Columnar::DataType) : Int64
         case raw
         when Int64   then raw
         when Float64 then raw.to_i64
         when String
-          if num = raw.to_i64?
-            return num
-          end
-          t = Time.parse_rfc3339(raw)
-          case dt.time_unit
-          when Columnar::TimeUnit::Second      then t.to_unix.to_i64
-          when Columnar::TimeUnit::Millisecond then t.to_unix_ms.to_i64
-          when Columnar::TimeUnit::Microsecond then (t.to_unix_ns // 1_000).to_i64
-          else                                      t.to_unix_ns.to_i64
-          end
+          sl = raw.to_slice
+          FastParse.parse_duration(sl.to_unsafe, sl.size, dt)
         else
-          raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Timestamp")
+          raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Duration")
+        end
+      end
+
+      private def coerce_timestamp(raw : JSON::Any::Type, dt : Columnar::DataType) : Int64
+        case raw
+        when Int64   then raw
+        when Float64 then raw.to_i64
+        when String  then FastParse.parse_timestamp_str(raw, dt)
+        else              raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Timestamp")
         end
       end
     end
 
-    # Streaming NDJSON `TableProvider` reading from any `IOStore::ObjectStore`
-    # with projection pushdown, limit pushdown, and optional file tailing mode.
+    # Streaming NDJSON / JSON-array / multiline JSON `TableProvider` reading from any
+    # `IOStore::ObjectStore` with transparent Gzip/Zstd decompression, projection pushdown,
+    # limit pushdown, malformed-row skip/error-limit mode, and optional file tailing mode.
     class NdjsonTable
       include TableProvider
 
@@ -620,6 +1005,10 @@ module Querious
       getter batch_size : Int32
       getter? tail : Bool
       getter poll_interval : Time::Span
+      getter compression : FileCompression
+      getter? multiline : Bool
+      getter on_error : Symbol
+      getter max_errors : Int64?
 
       def initialize(
         @store : IOStore::ObjectStore,
@@ -629,9 +1018,13 @@ module Querious
         infer_rows : Int32 = 100,
         @tail : Bool = false,
         @poll_interval : Time::Span = 20.milliseconds,
+        @compression : FileCompression = FileCompression::Auto,
+        @multiline : Bool = false,
+        @on_error : Symbol = :fail,
+        @max_errors : Int64? = nil,
       )
         raise ArgumentError.new("batch_size must be >= 1") if @batch_size < 1
-        @schema = schema || NdjsonCodec.infer_schema(@store, @path, infer_rows)
+        @schema = schema || NdjsonCodec.infer_schema(@store, @path, infer_rows, compression: @compression, multiline: @multiline)
       end
 
       def boundedness : Boundedness
@@ -643,7 +1036,20 @@ module Querious
         filters : Array(LogicalExpr),
         fetch : Int64?,
       ) : ExecutionPlan
-        NdjsonScanExec.new(@store, @path, @schema, @batch_size, @tail, @poll_interval, projection, fetch)
+        NdjsonScanExec.new(
+          @store,
+          @path,
+          @schema,
+          @batch_size,
+          @tail,
+          @poll_interval,
+          projection,
+          fetch,
+          compression: @compression,
+          multiline: @multiline,
+          on_error: @on_error,
+          max_errors: @max_errors,
+        )
       end
     end
 
@@ -658,6 +1064,10 @@ module Querious
       getter poll_interval : Time::Span
       getter projection : Array(Int32)?
       getter fetch : Int64?
+      getter compression : FileCompression
+      getter? multiline : Bool
+      getter on_error : Symbol
+      getter max_errors : Int64?
 
       def initialize(
         @store : IOStore::ObjectStore,
@@ -668,6 +1078,10 @@ module Querious
         @poll_interval : Time::Span = 20.milliseconds,
         @projection : Array(Int32)? = nil,
         @fetch : Int64? = nil,
+        @compression : FileCompression = FileCompression::Auto,
+        @multiline : Bool = false,
+        @on_error : Symbol = :fail,
+        @max_errors : Int64? = nil,
       )
         @schema = if proj = @projection
                     @full_schema.project(proj)
@@ -708,6 +1122,10 @@ module Querious
             @fetch,
             context.memory_pool,
             context.cancellation,
+            compression: @compression,
+            multiline: @multiline,
+            on_error: @on_error,
+            max_errors: @max_errors,
           )
         end
       end
@@ -827,36 +1245,45 @@ module Querious
     end
 
     # Consumes any `RecordBatchStream` and writes NDJSON lines to an `IO` or
-    # `IOStore::ObjectStore` path, releasing every batch deterministically.
+    # `IOStore::ObjectStore` path (with optional transparent Gzip/Zstd compression),
+    # releasing every batch deterministically.
     class NdjsonSink
       @io : IO?
       @store : IOStore::ObjectStore?
       @path : String?
+      @compression : FileCompression
 
-      def initialize(@io : IO)
+      def initialize(@io : IO, @compression : FileCompression = FileCompression::None)
       end
 
-      def initialize(@store : IOStore::ObjectStore, @path : String)
+      def initialize(@store : IOStore::ObjectStore, @path : String, @compression : FileCompression = FileCompression::Auto)
       end
 
       def write_stream(stream : RecordBatchStream) : Int64
         if io = @io
-          NdjsonSink.write_stream(stream, io)
+          NdjsonSink.write_stream(stream, io, compression: @compression)
         elsif (store = @store) && (path = @path)
-          NdjsonSink.write_stream(stream, store, path)
+          NdjsonSink.write_stream(stream, store, path, compression: @compression)
         else
           raise Error.new("NdjsonSink has no output target configured")
         end
       end
 
-      def self.write_stream(stream : RecordBatchStream, io : IO) : Int64
+      def self.write_stream(
+        stream : RecordBatchStream,
+        io : IO,
+        compression : FileCompression = FileCompression::None,
+        path : String = "",
+      ) : Int64
         written = 0_i64
-        stream.each_batch do |batch|
-          begin
-            NdjsonCodec.write_batch(io, batch)
-            written += batch.row_count
-          ensure
-            batch.release
+        CompressionIO.with_writer(io, path, compression) do |out_io|
+          stream.each_batch do |batch|
+            begin
+              NdjsonCodec.write_batch(out_io, batch)
+              written += batch.row_count
+            ensure
+              batch.release
+            end
           end
         end
         written
@@ -866,10 +1293,11 @@ module Querious
         stream : RecordBatchStream,
         store : IOStore::ObjectStore,
         path : String,
+        compression : FileCompression = FileCompression::Auto,
       ) : Int64
         written = 0_i64
         store.open_write(path) do |io|
-          written = write_stream(stream, io)
+          written = write_stream(stream, io, compression: compression, path: path)
         end
         written
       end
