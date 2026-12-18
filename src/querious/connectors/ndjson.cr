@@ -1,5 +1,7 @@
 require "json"
 require "querious-engine"
+require "./csv_fast"
+require "./ndjson_fast"
 
 module Querious
   module Connectors
@@ -16,17 +18,18 @@ module Querious
         schema : Columnar::Schema,
         pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
       ) : Columnar::RecordBatch
-        objects = [] of JSON::Any
-        lines.each do |raw_line|
-          stripped = raw_line.strip
-          next if stripped.empty?
-          parsed = JSON.parse(stripped)
-          unless parsed.as_h?
-            raise CastError.new("Expected JSON object per NDJSON line, got #{parsed.raw.class}")
+        init_cap = lines.is_a?(Indexable) ? Math.max(lines.size, 16) : 64
+        parser = FastNdjsonBatchBuilder.new(schema, init_cap, pool)
+        begin
+          lines.each do |raw_line|
+            slice = raw_line.to_slice
+            parser.parse_line(slice.to_unsafe, slice.size)
           end
-          objects << parsed
+          parser.finish
+        rescue ex
+          parser.release
+          raise ex
         end
-        parse_objects(objects, schema, pool)
       end
 
       # Converts pre-parsed `JSON::Any` objects (hashes) into a `RecordBatch`.
@@ -65,21 +68,239 @@ module Querious
         end
       end
 
+      # Column writer kind hoisted once per batch for zero-overhead NDJSON serialization.
+      private enum WriteColKind : UInt8
+        Int8
+        Int16
+        Int32
+        Int64
+        Uint8
+        Uint16
+        Uint32
+        Uint64
+        Float32
+        Float64
+        Boolean
+        Utf8View
+        Fallback
+      end
+
+      private struct WriteColSpec
+        getter col : Columnar::ColumnArray
+        getter kind : WriteColKind
+        getter prefix : Bytes
+        getter? is_const : Bool
+        getter? has_nulls : Bool
+
+        def initialize(
+          @col : Columnar::ColumnArray,
+          @kind : WriteColKind,
+          @prefix : Bytes,
+          @is_const : Bool,
+          @has_nulls : Bool,
+        )
+        end
+      end
+
+      private def build_write_specs(batch : Columnar::RecordBatch) : Array(WriteColSpec)
+        fields = batch.schema.fields
+        cols = batch.columns
+        Array(WriteColSpec).new(cols.size) do |idx|
+          # Pre-encode `{"name":` for col 0 or `,"name":` for subsequent cols
+          prefix_io = IO::Memory.new(fields[idx].name.bytesize + 6)
+          prefix_io.write_byte((idx == 0 ? '{' : ',').ord.to_u8)
+          write_json_string_bytes(prefix_io, fields[idx].name.to_slice)
+          prefix_io.write_byte(':'.ord.to_u8)
+
+          raw_col = cols[idx]
+          is_const = false
+          eff_col = raw_col
+          while eff_col.is_a?(Columnar::ConstantArray)
+            is_const = true
+            eff_col = eff_col.value
+          end
+          has_nulls = !eff_col.validity.nil?
+          kind = case eff_col
+                 when Columnar::Int8Array     then WriteColKind::Int8
+                 when Columnar::Int16Array    then WriteColKind::Int16
+                 when Columnar::Int32Array    then WriteColKind::Int32
+                 when Columnar::Int64Array    then WriteColKind::Int64
+                 when Columnar::UInt8Array    then WriteColKind::Uint8
+                 when Columnar::UInt16Array   then WriteColKind::Uint16
+                 when Columnar::UInt32Array   then WriteColKind::Uint32
+                 when Columnar::UInt64Array   then WriteColKind::Uint64
+                 when Columnar::Float32Array  then WriteColKind::Float32
+                 when Columnar::Float64Array  then WriteColKind::Float64
+                 when Columnar::BooleanArray  then WriteColKind::Boolean
+                 when Columnar::Utf8ViewArray then WriteColKind::Utf8View
+                 else                              WriteColKind::Fallback
+                 end
+          WriteColSpec.new(eff_col, kind, prefix_io.to_slice, is_const, has_nulls)
+        end
+      end
+
+      @[AlwaysInline]
+      private def write_i64_ascii(buf : IO::Memory, val : Int64) : Nil
+        tmp = uninitialized UInt8[24]
+        pos = 24
+        neg = val < 0
+        u = neg ? (0_u64 &- val.to_u64!) : val.to_u64!
+        if u == 0_u64
+          pos -= 1
+          tmp[pos] = '0'.ord.to_u8
+        else
+          while u > 0_u64
+            pos -= 1
+            tmp[pos] = ('0'.ord.to_u8 + (u % 10_u64).to_u8)
+            u //= 10_u64
+          end
+        end
+        if neg
+          pos -= 1
+          tmp[pos] = '-'.ord.to_u8
+        end
+        buf.write(tmp.to_slice[pos, 24 - pos])
+      end
+
+      @[AlwaysInline]
+      private def write_u64_ascii(buf : IO::Memory, val : UInt64) : Nil
+        tmp = uninitialized UInt8[24]
+        pos = 24
+        u = val
+        if u == 0_u64
+          pos -= 1
+          tmp[pos] = '0'.ord.to_u8
+        else
+          while u > 0_u64
+            pos -= 1
+            tmp[pos] = ('0'.ord.to_u8 + (u % 10_u64).to_u8)
+            u //= 10_u64
+          end
+        end
+        buf.write(tmp.to_slice[pos, 24 - pos])
+      end
+
+      @[AlwaysInline]
+      private def write_json_string_bytes(buf : IO::Memory, bytes : Bytes) : Nil
+        buf.write_byte('"'.ord.to_u8)
+        ptr = bytes.to_unsafe
+        len = bytes.size
+        start = 0
+        i = 0
+        while i < len
+          b = ptr[i]
+          if b < 0x20_u8 || b == '"'.ord.to_u8 || b == '\\'.ord.to_u8
+            buf.write(Slice.new(ptr + start, i - start)) if i > start
+            case b
+            when '"'.ord.to_u8  then buf << %(\\")
+            when '\\'.ord.to_u8 then buf << %(\\\\)
+            when '\b'.ord.to_u8 then buf << %(\\b)
+            when '\f'.ord.to_u8 then buf << %(\\f)
+            when '\n'.ord.to_u8 then buf << %(\\n)
+            when '\r'.ord.to_u8 then buf << %(\\r)
+            when '\t'.ord.to_u8 then buf << %(\\t)
+            else
+              buf << "\\u00"
+              hi = b >> 4
+              lo = b & 0x0F_u8
+              buf.write_byte((hi < 10 ? ('0'.ord.to_u8 + hi) : ('a'.ord.to_u8 + hi - 10)))
+              buf.write_byte((lo < 10 ? ('0'.ord.to_u8 + lo) : ('a'.ord.to_u8 + lo - 10)))
+            end
+            start = i + 1
+          end
+          i += 1
+        end
+        buf.write(Slice.new(ptr + start, len - start)) if start < len
+        buf.write_byte('"'.ord.to_u8)
+      end
+
+      NULL_JSON_BYTES  = "null".to_slice
+      TRUE_JSON_BYTES  = "true".to_slice
+      FALSE_JSON_BYTES = "false".to_slice
+      END_OBJ_NL_BYTES = "}\n".to_slice
+      EMPTY_OBJ_NL     = "{}\n".to_slice
+
+      @[AlwaysInline]
+      private def write_fast_row(buf : IO::Memory, specs : Array(WriteColSpec), phys_row : Int32) : Nil
+        if specs.empty?
+          buf.write(EMPTY_OBJ_NL)
+          return
+        end
+        specs.each do |spec|
+          buf.write(spec.prefix)
+          row = spec.is_const? ? 0 : phys_row
+          col = spec.col
+          if spec.has_nulls? && col.null?(row)
+            buf.write(NULL_JSON_BYTES)
+            next
+          end
+          case spec.kind
+          when .int64?
+            write_i64_ascii(buf, col.unsafe_as(Columnar::Int64Array).values_ptr[row])
+          when .int32?
+            write_i64_ascii(buf, col.unsafe_as(Columnar::Int32Array).values_ptr[row].to_i64)
+          when .int16?
+            write_i64_ascii(buf, col.unsafe_as(Columnar::Int16Array).values_ptr[row].to_i64)
+          when .int8?
+            write_i64_ascii(buf, col.unsafe_as(Columnar::Int8Array).values_ptr[row].to_i64)
+          when .uint64?
+            write_u64_ascii(buf, col.unsafe_as(Columnar::UInt64Array).values_ptr[row])
+          when .uint32?
+            write_u64_ascii(buf, col.unsafe_as(Columnar::UInt32Array).values_ptr[row].to_u64)
+          when .uint16?
+            write_u64_ascii(buf, col.unsafe_as(Columnar::UInt16Array).values_ptr[row].to_u64)
+          when .uint8?
+            write_u64_ascii(buf, col.unsafe_as(Columnar::UInt8Array).values_ptr[row].to_u64)
+          when .float64?
+            v = col.unsafe_as(Columnar::Float64Array).values_ptr[row]
+            if v.finite?
+              buf << v
+            else
+              buf.write(NULL_JSON_BYTES)
+            end
+          when .float32?
+            v = col.unsafe_as(Columnar::Float32Array).values_ptr[row]
+            if v.finite?
+              buf << v
+            else
+              buf.write(NULL_JSON_BYTES)
+            end
+          when .boolean?
+            buf.write(col.unsafe_as(Columnar::BooleanArray).raw_value(row) ? TRUE_JSON_BYTES : FALSE_JSON_BYTES)
+          when .utf8_view?
+            write_json_string_bytes(buf, col.unsafe_as(Columnar::Utf8ViewArray).raw_bytes(row))
+          else
+            raise UnsupportedError.new("NdjsonCodec cannot serialize column type #{col.class}")
+          end
+        end
+        buf.write(END_OBJ_NL_BYTES)
+      end
+
       # Writes every logical row of `batch` (respecting `SelectionVector`) to
-      # `io` as a newline-delimited JSON object using `JSON::Builder`.
+      # `io` as a newline-delimited JSON object using hoisted column encoders and
+      # chunked 64 KiB buffering (zero per-row `JSON::Builder` or `String` allocs).
       def write_batch(io : IO, batch : Columnar::RecordBatch) : Nil
+        specs = build_write_specs(batch)
+        buf = IO::Memory.new(65_536)
         if sel = batch.selection
           sel_ptr = sel.indices_ptr
           sel.length.times do |k|
-            write_row(io, batch, sel_ptr[k].to_i32)
-            io << '\n'
+            write_fast_row(buf, specs, sel_ptr[k].to_i32)
+            if buf.pos >= 56_000
+              io.write(buf.to_slice)
+              buf.clear
+            end
           end
         else
           batch.physical_row_count.times do |r|
-            write_row(io, batch, r)
-            io << '\n'
+            write_fast_row(buf, specs, r)
+            if buf.pos >= 56_000
+              io.write(buf.to_slice)
+              buf.clear
+            end
           end
         end
+        io.write(buf.to_slice) if buf.pos > 0
       end
 
       # Writes a single row at physical index `r` as a JSON object (without trailing newline).
@@ -466,21 +687,28 @@ module Querious
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("NdjsonScanExec only has 1 partition, got #{partition}") unless partition == 0
 
-        pool = context.memory_pool
-        store = @store
-        path = @path
-        batch_size = @batch_size
-        out_schema = @schema
-        fetch = @fetch
-        tail_mode = @tail
-        poll_interval = @poll_interval
+        if @tail
+          pool = context.memory_pool
+          store = @store
+          path = @path
+          batch_size = @batch_size
+          out_schema = @schema
+          fetch = @fetch
+          poll_interval = @poll_interval
 
-        ChannelBatchStream.spawn(out_schema, context) do |sender|
-          if tail_mode
+          ChannelBatchStream.spawn(out_schema, context) do |sender|
             execute_tail(sender, store, path, out_schema, batch_size, fetch, poll_interval, pool)
-          else
-            execute_bounded(sender, store, path, out_schema, batch_size, fetch, pool)
           end
+        else
+          FastNdjsonBatchStream.new(
+            @store,
+            @path,
+            @schema,
+            @batch_size,
+            @fetch,
+            context.memory_pool,
+            context.cancellation,
+          )
         end
       end
 

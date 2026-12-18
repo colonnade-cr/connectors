@@ -1,4 +1,5 @@
 require "querious-engine"
+require "./querious/connectors/csv_fast"
 require "./querious/connectors/ndjson"
 require "./querious/connectors/cdc"
 require "./querious/connectors/stream_transports"
