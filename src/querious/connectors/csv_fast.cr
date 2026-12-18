@@ -324,16 +324,16 @@ module Querious
         end
         # Support unit suffixes: ns, us/µs, ms, s
         ns_val : Int64 = if s.ends_with?("ns")
-                           s[0...-2].to_i64
-                         elsif s.ends_with?("us")
-                           s[0...-2].to_i64 * 1_000_i64
-                         elsif s.ends_with?("ms")
-                           s[0...-2].to_i64 * 1_000_000_i64
-                         elsif s.ends_with?("s")
-                           s[0...-1].to_i64 * 1_000_000_000_i64
-                         else
-                           raise CastError.new("Invalid Duration value #{s.inspect}")
-                         end
+          s[0...-2].to_i64
+        elsif s.ends_with?("us")
+          s[0...-2].to_i64 * 1_000_i64
+        elsif s.ends_with?("ms")
+          s[0...-2].to_i64 * 1_000_000_i64
+        elsif s.ends_with?("s")
+          s[0...-1].to_i64 * 1_000_000_000_i64
+        else
+          raise CastError.new("Invalid Duration value #{s.inspect}")
+        end
         case dt.time_unit
         when Columnar::TimeUnit::Second      then ns_val // 1_000_000_000_i64
         when Columnar::TimeUnit::Millisecond then ns_val // 1_000_000_i64
@@ -1514,19 +1514,19 @@ module Querious
             next
           end
           case col_kinds[oi]
-          when .int8?      then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int8)).append(row_i64[oi].to_i8)
-          when .int16?     then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int16)).append(row_i64[oi].to_i16)
+          when .int8?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int8)).append(row_i64[oi].to_i8)
+          when .int16? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int16)).append(row_i64[oi].to_i16)
           when .int32?, .date32?
             b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32)).append(row_i64[oi].to_i32)
           when .int64?, .timestamp?, .duration?
             b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64)).append(row_i64[oi])
-          when .uint8?     then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt8)).append(row_u64[oi].to_u8)
-          when .uint16?    then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt16)).append(row_u64[oi].to_u16)
-          when .uint32?    then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt32)).append(row_u64[oi].to_u32)
-          when .uint64?    then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt64)).append(row_u64[oi])
-          when .float32?   then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float32)).append(row_f64[oi].to_f32)
-          when .float64?   then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float64)).append(row_f64[oi])
-          when .boolean?   then b.unsafe_as(Connectors::FastBooleanArrayBuilder).append(row_bool[oi])
+          when .uint8?   then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt8)).append(row_u64[oi].to_u8)
+          when .uint16?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt16)).append(row_u64[oi].to_u16)
+          when .uint32?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt32)).append(row_u64[oi].to_u32)
+          when .uint64?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt64)).append(row_u64[oi])
+          when .float32? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float32)).append(row_f64[oi].to_f32)
+          when .float64? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float64)).append(row_f64[oi])
+          when .boolean? then b.unsafe_as(Connectors::FastBooleanArrayBuilder).append(row_bool[oi])
           when .utf8_view?
             sf = staged[oi]
             b.unsafe_as(Columnar::Utf8ViewArrayBuilder).append_bytes(Slice.new(sf.ptr, sf.len))
@@ -1746,8 +1746,8 @@ module Querious
           next if col.null?(eff_r)
           dt = fields[c_idx].data_type
           case col
-          when Columnar::Int8Array    then io << col.raw_value(eff_r)
-          when Columnar::Int16Array   then io << col.raw_value(eff_r)
+          when Columnar::Int8Array  then io << col.raw_value(eff_r)
+          when Columnar::Int16Array then io << col.raw_value(eff_r)
           when Columnar::Int32Array
             if dt.kind.date32?
               Connectors::FastParse.format_date32(col.raw_value(eff_r), io)

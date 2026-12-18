@@ -326,8 +326,8 @@ module Querious
         end
 
         case col
-        when Columnar::Int8Array   then write_i64_ascii(buf, col.raw_value(row).to_i64)
-        when Columnar::Int16Array  then write_i64_ascii(buf, col.raw_value(row).to_i64)
+        when Columnar::Int8Array  then write_i64_ascii(buf, col.raw_value(row).to_i64)
+        when Columnar::Int16Array then write_i64_ascii(buf, col.raw_value(row).to_i64)
         when Columnar::Int32Array
           if dt.kind.date32?
             buf.write_byte('"'.ord.to_u8)
