@@ -918,9 +918,10 @@ module Querious
         case raw
         when Int64   then raw
         when Float64 then raw.to_i64
-        when String  then raw.to_i64
-        when Bool    then raw ? 1_i64 : 0_i64
-        else              raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Int64")
+        when String
+          raw.to_i64? || raise CastError.new("Cannot cast JSON string #{raw.inspect} to Int64")
+        when Bool then raw ? 1_i64 : 0_i64
+        else           raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Int64")
         end
       end
 
@@ -932,9 +933,10 @@ module Querious
         when Float64
           raise CastError.new("Negative value #{raw} cannot cast to unsigned integer") if raw < 0
           raw.to_u64
-        when String then raw.to_u64
-        when Bool   then raw ? 1_u64 : 0_u64
-        else             raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to UInt64")
+        when String
+          raw.to_u64? || raise CastError.new("Cannot cast JSON string #{raw.inspect} to UInt64")
+        when Bool then raw ? 1_u64 : 0_u64
+        else           raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to UInt64")
         end
       end
 
@@ -942,9 +944,10 @@ module Querious
         case raw
         when Float64 then raw
         when Int64   then raw.to_f64
-        when String  then raw.to_f64
-        when Bool    then raw ? 1.0 : 0.0
-        else              raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Float64")
+        when String
+          raw.to_f64? || raise CastError.new("Cannot cast JSON string #{raw.inspect} to Float64")
+        when Bool then raw ? 1.0 : 0.0
+        else           raise CastError.new("Cannot cast JSON #{raw.class} (#{raw.inspect}) to Float64")
         end
       end
 
