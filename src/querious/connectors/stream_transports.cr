@@ -1,5 +1,6 @@
 require "http/client"
 require "http/web_socket"
+require "sync"
 require "uri"
 require "./ndjson"
 require "./cdc"
@@ -21,10 +22,10 @@ module Querious
 
       def decode(
         payload : String,
-        schema : Columnar::Schema,
+        schema : Arrow::Schema,
         format : PayloadFormat,
-        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
-      ) : Columnar::RecordBatch
+        pool : Arrow::MemoryPool = Arrow::MemoryPool.default,
+      ) : Arrow::RecordBatch
         stripped = payload.strip
         if stripped.empty?
           return format.debezium_cdc? ? DebeziumCdcDecoder.decode_events([] of String, schema, pool) : NdjsonCodec.parse_lines([] of String, schema, pool)
@@ -42,9 +43,9 @@ module Querious
 
       private def decode_json_payload(
         stripped : String,
-        schema : Columnar::Schema,
-        pool : Columnar::MemoryPool,
-      ) : Columnar::RecordBatch
+        schema : Arrow::Schema,
+        pool : Arrow::MemoryPool,
+      ) : Arrow::RecordBatch
         unless stripped.includes?('\n')
           return NdjsonCodec.parse_lines([stripped], schema, pool)
         end
@@ -64,9 +65,9 @@ module Querious
 
       private def decode_cdc_payload(
         stripped : String,
-        schema : Columnar::Schema,
-        pool : Columnar::MemoryPool,
-      ) : Columnar::RecordBatch
+        schema : Arrow::Schema,
+        pool : Arrow::MemoryPool,
+      ) : Arrow::RecordBatch
         unless stripped.includes?('\n')
           return DebeziumCdcDecoder.decode_event(stripped, schema, pool)
         end
@@ -159,7 +160,7 @@ module Querious
       include TableProvider
 
       getter url : String
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
       getter format : PayloadFormat
       getter headers : HTTP::Headers
       getter event_filter : String?
@@ -169,7 +170,7 @@ module Querious
 
       def initialize(
         @url : String,
-        @schema : Columnar::Schema,
+        @schema : Arrow::Schema,
         @format : PayloadFormat = PayloadFormat::Json,
         @headers : HTTP::Headers = HTTP::Headers.new,
         @event_filter : String? = nil,
@@ -206,8 +207,8 @@ module Querious
     # Physical scan operator for `SseSourceTable`.
     class SseScanExec < ExecutionPlan
       getter url : String
-      getter full_schema : Columnar::Schema
-      getter schema : Columnar::Schema
+      getter full_schema : Arrow::Schema
+      getter schema : Arrow::Schema
       getter format : PayloadFormat
       getter headers : HTTP::Headers
       getter event_filter : String?
@@ -219,7 +220,7 @@ module Querious
 
       def initialize(
         @url : String,
-        @full_schema : Columnar::Schema,
+        @full_schema : Arrow::Schema,
         @format : PayloadFormat = PayloadFormat::Json,
         @headers : HTTP::Headers = HTTP::Headers.new,
         @event_filter : String? = nil,
@@ -272,19 +273,19 @@ module Querious
       end
 
       private class SseStream < RecordBatchStream
-        getter schema : Columnar::Schema
+        getter schema : Arrow::Schema
 
         @channel : Channel(StreamMessage)
         @cancellation : CancellationToken
         @closed = Atomic(Bool).new(false)
-        @transport_mutex = Mutex.new
+        @transport_mutex = Sync::Mutex.new
         @client : HTTP::Client? = nil
         @close_ch = Channel(Nil).new(1)
         @done = Channel(Nil).new(1)
 
         def initialize(
           url : String,
-          @schema : Columnar::Schema,
+          @schema : Arrow::Schema,
           format : PayloadFormat,
           headers : HTTP::Headers,
           event_filter : String?,
@@ -351,7 +352,7 @@ module Querious
 
         private def drain_channel : Nil
           while (queued = @channel.receive?)
-            queued.release if queued.is_a?(Columnar::RecordBatch)
+            queued.release if queued.is_a?(Arrow::RecordBatch)
           end
         end
 
@@ -365,7 +366,7 @@ module Querious
           max_reconnects : Int32,
           reconnect_delay : Time::Span,
           sender : StreamSender,
-          pool : Columnar::MemoryPool,
+          pool : Arrow::MemoryPool,
         ) : Nil
           emitted = 0_i64
           last_event_id : String? = headers["Last-Event-ID"]?
@@ -512,13 +513,13 @@ module Querious
       include TableProvider
 
       getter url : String
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
       getter format : PayloadFormat
       getter headers : HTTP::Headers
 
       def initialize(
         @url : String,
-        @schema : Columnar::Schema,
+        @schema : Arrow::Schema,
         @format : PayloadFormat = PayloadFormat::Json,
         @headers : HTTP::Headers = HTTP::Headers.new,
       )
@@ -540,8 +541,8 @@ module Querious
     # Physical scan operator for `WebSocketSourceTable`.
     class WebSocketScanExec < ExecutionPlan
       getter url : String
-      getter full_schema : Columnar::Schema
-      getter schema : Columnar::Schema
+      getter full_schema : Arrow::Schema
+      getter schema : Arrow::Schema
       getter format : PayloadFormat
       getter headers : HTTP::Headers
       getter projection : Array(Int32)?
@@ -549,7 +550,7 @@ module Querious
 
       def initialize(
         @url : String,
-        @full_schema : Columnar::Schema,
+        @full_schema : Arrow::Schema,
         @format : PayloadFormat = PayloadFormat::Json,
         @headers : HTTP::Headers = HTTP::Headers.new,
         @projection : Array(Int32)? = nil,
@@ -587,18 +588,18 @@ module Querious
       end
 
       private class WebSocketStream < RecordBatchStream
-        getter schema : Columnar::Schema
+        getter schema : Arrow::Schema
 
         @channel : Channel(StreamMessage)
         @cancellation : CancellationToken
         @closed = Atomic(Bool).new(false)
-        @transport_mutex = Mutex.new
+        @transport_mutex = Sync::Mutex.new
         @ws : HTTP::WebSocket? = nil
         @done = Channel(Nil).new(1)
 
         def initialize(
           url : String,
-          @schema : Columnar::Schema,
+          @schema : Arrow::Schema,
           format : PayloadFormat,
           headers : HTTP::Headers,
           fetch : Int64?,
@@ -658,7 +659,7 @@ module Querious
 
         private def drain_channel : Nil
           while (queued = @channel.receive?)
-            queued.release if queued.is_a?(Columnar::RecordBatch)
+            queued.release if queued.is_a?(Arrow::RecordBatch)
           end
         end
 
@@ -668,7 +669,7 @@ module Querious
           headers : HTTP::Headers,
           fetch : Int64?,
           sender : StreamSender,
-          pool : Columnar::MemoryPool,
+          pool : Arrow::MemoryPool,
         ) : Nil
           emitted = 0_i64
           ws = HTTP::WebSocket.new(URI.parse(url), headers: headers)

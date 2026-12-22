@@ -8,11 +8,11 @@ module Querious
     # Collects parsed `JSON::Any?` values for nested `Struct` / `List` columns
     # inside `FastNdjsonBatchBuilder` and materializes them cleanly on `#finish`.
     class NestedJsonColumnBuilder
-      @dt : Columnar::DataType
-      @pool : Columnar::MemoryPool
+      @dt : Arrow::DataType
+      @pool : Arrow::MemoryPool
       @values : Array(JSON::Any?)
 
-      def initialize(@dt : Columnar::DataType, capacity : Int32, @pool : Columnar::MemoryPool)
+      def initialize(@dt : Arrow::DataType, capacity : Int32, @pool : Arrow::MemoryPool)
         @values = Array(JSON::Any?).new(capacity)
       end
 
@@ -24,7 +24,7 @@ module Querious
         @values << nil
       end
 
-      def finish : Columnar::ColumnArray
+      def finish : Arrow::ColumnArray
         NdjsonCodec.build_column_from_values(@values, @dt, @pool)
       end
 
@@ -56,27 +56,27 @@ module Querious
         Nested
       end
 
-      private alias AnyBuilder = Columnar::PrimitiveArrayBuilder(Int8) |
-                                 Columnar::PrimitiveArrayBuilder(Int16) |
-                                 Columnar::PrimitiveArrayBuilder(Int32) |
-                                 Columnar::PrimitiveArrayBuilder(Int64) |
-                                 Columnar::PrimitiveArrayBuilder(UInt8) |
-                                 Columnar::PrimitiveArrayBuilder(UInt16) |
-                                 Columnar::PrimitiveArrayBuilder(UInt32) |
-                                 Columnar::PrimitiveArrayBuilder(UInt64) |
-                                 Columnar::PrimitiveArrayBuilder(Float32) |
-                                 Columnar::PrimitiveArrayBuilder(Float64) |
+      private alias AnyBuilder = Arrow::PrimitiveArrayBuilder(Int8) |
+                                 Arrow::PrimitiveArrayBuilder(Int16) |
+                                 Arrow::PrimitiveArrayBuilder(Int32) |
+                                 Arrow::PrimitiveArrayBuilder(Int64) |
+                                 Arrow::PrimitiveArrayBuilder(UInt8) |
+                                 Arrow::PrimitiveArrayBuilder(UInt16) |
+                                 Arrow::PrimitiveArrayBuilder(UInt32) |
+                                 Arrow::PrimitiveArrayBuilder(UInt64) |
+                                 Arrow::PrimitiveArrayBuilder(Float32) |
+                                 Arrow::PrimitiveArrayBuilder(Float64) |
                                  FastBooleanArrayBuilder |
-                                 Columnar::Utf8ViewArrayBuilder |
+                                 Arrow::Utf8ViewArrayBuilder |
                                  NestedJsonColumnBuilder
 
       getter row_count : Int32 = 0
 
-      @schema : Columnar::Schema
-      @pool : Columnar::MemoryPool
+      @schema : Arrow::Schema
+      @pool : Arrow::MemoryPool
       @num_cols : Int32
       @col_kinds : Array(ColKind)
-      @col_types : Array(Columnar::DataType)
+      @col_types : Array(Arrow::DataType)
       @key_bytes : Array(Bytes)
       @key_map : Hash(String, Int32)?
       @builders : Array(AnyBuilder)
@@ -94,9 +94,9 @@ module Querious
       @has_owned_str : Bool = false
       @has_nested : Bool = false
 
-      def initialize(@schema : Columnar::Schema, capacity : Int32, @pool : Columnar::MemoryPool)
+      def initialize(@schema : Arrow::Schema, capacity : Int32, @pool : Arrow::MemoryPool)
         @num_cols = @schema.size
-        @col_types = Array(Columnar::DataType).new(@num_cols) { |i| @schema[i].data_type }
+        @col_types = Array(Arrow::DataType).new(@num_cols) { |i| @schema[i].data_type }
         @key_bytes = Array(Bytes).new(@num_cols) { |i| @schema[i].name.to_slice }
         @key_map = if @num_cols > 16
                      m = Hash(String, Int32).new(initial_capacity: @num_cols)
@@ -137,29 +137,29 @@ module Querious
             dt = @col_types[i]
             case @col_kinds[i]
             when .int8?
-              @builders << Columnar::PrimitiveArrayBuilder(Int8).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Int8).new(capacity, pool: @pool, data_type: dt)
             when .int16?
-              @builders << Columnar::PrimitiveArrayBuilder(Int16).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Int16).new(capacity, pool: @pool, data_type: dt)
             when .int32?, .date32?
-              @builders << Columnar::PrimitiveArrayBuilder(Int32).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Int32).new(capacity, pool: @pool, data_type: dt)
             when .int64?, .timestamp?, .duration?
-              @builders << Columnar::PrimitiveArrayBuilder(Int64).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Int64).new(capacity, pool: @pool, data_type: dt)
             when .uint8?
-              @builders << Columnar::PrimitiveArrayBuilder(UInt8).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(UInt8).new(capacity, pool: @pool, data_type: dt)
             when .uint16?
-              @builders << Columnar::PrimitiveArrayBuilder(UInt16).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(UInt16).new(capacity, pool: @pool, data_type: dt)
             when .uint32?
-              @builders << Columnar::PrimitiveArrayBuilder(UInt32).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(UInt32).new(capacity, pool: @pool, data_type: dt)
             when .uint64?
-              @builders << Columnar::PrimitiveArrayBuilder(UInt64).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(UInt64).new(capacity, pool: @pool, data_type: dt)
             when .float32?
-              @builders << Columnar::PrimitiveArrayBuilder(Float32).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Float32).new(capacity, pool: @pool, data_type: dt)
             when .float64?
-              @builders << Columnar::PrimitiveArrayBuilder(Float64).new(capacity, pool: @pool, data_type: dt)
+              @builders << Arrow::PrimitiveArrayBuilder(Float64).new(capacity, pool: @pool, data_type: dt)
             when .boolean?
               @builders << FastBooleanArrayBuilder.new(capacity, @pool)
             when .utf8_view?
-              @builders << Columnar::Utf8ViewArrayBuilder.new(capacity, pool: @pool)
+              @builders << Arrow::Utf8ViewArrayBuilder.new(capacity, pool: @pool)
             when .nested?
               @builders << NestedJsonColumnBuilder.new(dt, capacity, @pool)
             end
@@ -253,13 +253,13 @@ module Querious
         true
       end
 
-      def finish : Columnar::RecordBatch
-        cols = Array(Columnar::ColumnArray).new(@num_cols)
+      def finish : Arrow::RecordBatch
+        cols = Array(Arrow::ColumnArray).new(@num_cols)
         begin
           @builders.each do |b|
             cols << b.finish
           end
-          Columnar::RecordBatch.new(@schema, cols, @row_count, nil)
+          Arrow::RecordBatch.new(@schema, cols, @row_count, nil)
         rescue ex
           cols.each(&.release)
           raise ex
@@ -577,7 +577,7 @@ module Querious
         end
       end
 
-      private def parse_duration_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Columnar::DataType) : {Int64, Int32}
+      private def parse_duration_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Arrow::DataType) : {Int64, Int32}
         b = ptr[pos]
         if (b >= '0'.ord.to_u8 && b <= '9'.ord.to_u8) || b == '-'.ord.to_u8
           end_pos, is_float = scan_number_end(ptr, pos, len)
@@ -594,7 +594,7 @@ module Querious
         end
       end
 
-      private def parse_timestamp_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Columnar::DataType) : {Int64, Int32}
+      private def parse_timestamp_value(ptr : Pointer(UInt8), pos : Int32, len : Int32, dt : Arrow::DataType) : {Int64, Int32}
         b = ptr[pos]
         if (b >= '0'.ord.to_u8 && b <= '9'.ord.to_u8) || b == '-'.ord.to_u8
           end_pos, is_float = scan_number_end(ptr, pos, len)
@@ -619,40 +619,40 @@ module Querious
           builder = @builders[i]
           case @col_kinds[i]
           when .int64?, .timestamp?, .duration?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int64))
             valid ? b.append(@row_i64[i]) : b.append_null
           when .int32?, .date32?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int32))
             valid ? b.append(@row_i64[i].to_i32) : b.append_null
           when .int16?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int16))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int16))
             valid ? b.append(@row_i64[i].to_i16) : b.append_null
           when .int8?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int8))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int8))
             valid ? b.append(@row_i64[i].to_i8) : b.append_null
           when .uint64?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt64))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt64))
             valid ? b.append(@row_u64[i]) : b.append_null
           when .uint32?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt32))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt32))
             valid ? b.append(@row_u64[i].to_u32) : b.append_null
           when .uint16?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt16))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt16))
             valid ? b.append(@row_u64[i].to_u16) : b.append_null
           when .uint8?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt8))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt8))
             valid ? b.append(@row_u64[i].to_u8) : b.append_null
           when .float64?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Float64))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Float64))
             valid ? b.append(@row_f64[i]) : b.append_null
           when .float32?
-            b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Float32))
+            b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Float32))
             valid ? b.append(@row_f64[i].to_f32) : b.append_null
           when .boolean?
             b = builder.unsafe_as(FastBooleanArrayBuilder)
             valid ? b.append(@row_bool[i]) : b.append_null
           when .utf8_view?
-            b = builder.unsafe_as(Columnar::Utf8ViewArrayBuilder)
+            b = builder.unsafe_as(Arrow::Utf8ViewArrayBuilder)
             if valid
               b.append_bytes(Slice.new(@row_str_ptr[i], @row_str_len[i]))
             else
@@ -671,7 +671,7 @@ module Querious
     # Pull-based zero-allocation streaming NDJSON / JSON-array / multiline JSON batch reader
     # with transparent Gzip/Zstd decompression and malformed-row skip/error-limit support.
     class FastNdjsonBatchStream < RecordBatchStream
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
       getter error_count : Int64 = 0_i64
 
       @io : IO?
@@ -685,7 +685,7 @@ module Querious
 
       @batch_size : Int32
       @fetch : Int64?
-      @pool : Columnar::MemoryPool
+      @pool : Arrow::MemoryPool
       @cancel : CancellationToken
       @multiline : Bool
       @in_array_mode : Bool = false
@@ -698,10 +698,10 @@ module Querious
       def initialize(
         store : IOStore::ObjectStore,
         path : String,
-        @schema : Columnar::Schema,
+        @schema : Arrow::Schema,
         @batch_size : Int32,
         @fetch : Int64?,
-        @pool : Columnar::MemoryPool,
+        @pool : Arrow::MemoryPool,
         @cancel : CancellationToken,
         compression : FileCompression = FileCompression::Auto,
         @multiline : Bool = false,

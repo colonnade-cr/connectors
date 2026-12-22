@@ -72,7 +72,7 @@ end
 
 struct DecodedMessage
   getter offset : Int64
-  getter batch : Columnar::RecordBatch
+  getter batch : Arrow::RecordBatch
 
   def initialize(@offset, @batch)
   end
@@ -91,9 +91,9 @@ end
 
 def classify_and_decode_cdc(
   raw : String,
-  schema : Columnar::Schema,
-  pool : Columnar::MemoryPool,
-) : {EventClass, Columnar::RecordBatch?, String?}
+  schema : Arrow::Schema,
+  pool : Arrow::MemoryPool,
+) : {EventClass, Arrow::RecordBatch?, String?}
   stripped = raw.strip
   return {EventClass::MalformedJson, nil, "empty payload"} if stripped.empty?
 
@@ -373,15 +373,15 @@ end
 # Resilient CDC Consumer with DLQ, Bounded Backpressure, and ObjectStore Checkpointing
 # ---------------------------------------------------------------------------
 def apply_changelog_batch_to_state(
-  batch : Columnar::RecordBatch,
+  batch : Arrow::RecordBatch,
   state : Hash(Int64, OrderRecord),
 ) : Nil
   ops = batch.ops.not_nil!
-  ids = batch["id"].as(Columnar::Int64Array)
-  regs = batch["region"].as(Columnar::Utf8ViewArray)
-  amts = batch["amount"].as(Columnar::Float64Array)
-  notes = batch["note"].as(Columnar::Utf8ViewArray)
-  metas = batch["meta"].as(Columnar::Utf8ViewArray)
+  ids = batch["id"].as(Arrow::Int64Array)
+  regs = batch["region"].as(Arrow::Utf8ViewArray)
+  amts = batch["amount"].as(Arrow::Float64Array)
+  notes = batch["note"].as(Arrow::Utf8ViewArray)
+  metas = batch["meta"].as(Arrow::Utf8ViewArray)
 
   batch.row_count.times do |r|
     op = ChangelogOp.from_value(ops.raw_value(r))
@@ -432,15 +432,15 @@ end
 
 puts "=== querious-connectors Debezium CDC Fuzzer, Backpressure, DLQ & Checkpoint Validation ==="
 
-pool = Columnar::MemoryPool.new
+pool = Arrow::MemoryPool.new
 ctx = Fiber::ExecutionContext::Parallel.new("connectors-interop", maximum: 4)
 
-orders_schema = Columnar::Schema.new([
-  Columnar::Field.new("id", Columnar::DataType.int64, nullable: false),
-  Columnar::Field.new("region", Columnar::DataType.utf8_view, nullable: false),
-  Columnar::Field.new("amount", Columnar::DataType.float64, nullable: true),
-  Columnar::Field.new("note", Columnar::DataType.utf8_view, nullable: true),
-  Columnar::Field.new("meta", Columnar::DataType.utf8_view, nullable: true),
+orders_schema = Arrow::Schema.new([
+  Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+  Arrow::Field.new("region", Arrow::DataType.utf8_view, nullable: false),
+  Arrow::Field.new("amount", Arrow::DataType.float64, nullable: true),
+  Arrow::Field.new("note", Arrow::DataType.utf8_view, nullable: true),
+  Arrow::Field.new("meta", Arrow::DataType.utf8_view, nullable: true),
 ])
 
 total_events = 650
@@ -679,8 +679,8 @@ ndjson_sess.register_table("mixed", NdjsonTable.new(ndjson_store, "mixed.ndjson"
 ndjson_batches = ndjson_sess.collect(ndjson_sess.sql("SELECT COUNT(*) AS cnt, SUM(amount) AS total FROM mixed"))
 begin
   assert_true(ndjson_batches.size == 1, "Expected 1 aggregate batch from NdjsonTable")
-  assert_true(ndjson_batches[0]["cnt"].as(Columnar::Int64Array)[0] == 3_i64, "NdjsonTable on_error: :skip row count mismatch")
-  assert_true(approx_eq?(ndjson_batches[0]["total"].as(Columnar::Float64Array)[0], 111.75), "NdjsonTable on_error: :skip sum mismatch")
+  assert_true(ndjson_batches[0]["cnt"].as(Arrow::Int64Array)[0] == 3_i64, "NdjsonTable on_error: :skip row count mismatch")
+  assert_true(approx_eq?(ndjson_batches[0]["total"].as(Arrow::Float64Array)[0], 111.75), "NdjsonTable on_error: :skip sum mismatch")
 ensure
   ndjson_batches.each(&.release)
 end

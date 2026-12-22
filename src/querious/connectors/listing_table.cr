@@ -173,9 +173,9 @@ module Querious
       getter pattern : String
       getter format : ListingFormat
       getter files : Array(PartitionedFile)
-      getter file_schema : Columnar::Schema
-      getter partition_columns : Array({String, Columnar::DataType})
-      getter schema : Columnar::Schema
+      getter file_schema : Arrow::Schema
+      getter partition_columns : Array({String, Arrow::DataType})
+      getter schema : Arrow::Schema
       getter csv_options : IOFormat::CsvOptions
       getter batch_size : Int32
       getter compression : FileCompression
@@ -187,8 +187,8 @@ module Querious
         @store : IOStore::ObjectStore,
         @pattern : String,
         @format : ListingFormat = ListingFormat::Auto,
-        schema : Columnar::Schema? = nil,
-        partition_columns : Array({String, Columnar::DataType})? = nil,
+        schema : Arrow::Schema? = nil,
+        partition_columns : Array({String, Arrow::DataType})? = nil,
         hive_partitioning : Bool = true,
         @csv_options : IOFormat::CsvOptions = IOFormat::CsvOptions.new,
         @batch_size : Int32 = 8_192,
@@ -203,14 +203,14 @@ module Querious
         @partition_columns = if pc = partition_columns
                                pc.dup
                              else
-                               discovered_part_names.map { |name| {name, Columnar::DataType.utf8_view} }
+                               discovered_part_names.map { |name| {name, Arrow::DataType.utf8_view} }
                              end
 
         @file_schema = if s = schema
                          # If caller provided a schema that already includes partition columns, strip them for file_schema
                          part_names = @partition_columns.map(&.[0]).to_set
                          data_fields = s.fields.reject { |f| part_names.includes?(f.name) }
-                         Columnar::Schema.new(data_fields)
+                         Arrow::Schema.new(data_fields)
                        elsif first = @files.first?
                          eff_fmt = @format.resolve(first.path)
                          case eff_fmt
@@ -221,14 +221,14 @@ module Querious
                            IOFormat::CsvLineParser.infer_schema(@store, first.path, eff_csv_opts)
                          end
                        else
-                         Columnar::Schema.new([] of Columnar::Field)
+                         Arrow::Schema.new([] of Arrow::Field)
                        end
 
         all_fields = @file_schema.fields.dup
         @partition_columns.each do |pname, pdt|
-          all_fields << Columnar::Field.new(pname, pdt, nullable: true)
+          all_fields << Arrow::Field.new(pname, pdt, nullable: true)
         end
-        @schema = Columnar::Schema.new(all_fields)
+        @schema = Arrow::Schema.new(all_fields)
       end
 
       def boundedness : Boundedness
@@ -317,7 +317,7 @@ module Querious
 
       private def prune_files(files : Array(PartitionedFile), filters : Array(LogicalExpr)) : Array(PartitionedFile)
         return files if filters.empty? || @partition_columns.empty?
-        part_types = {} of String => Columnar::DataType
+        part_types = {} of String => Arrow::DataType
         @partition_columns.each { |n, dt| part_types[n] = dt }
 
         files.select do |pf|
@@ -328,7 +328,7 @@ module Querious
       private def eval_partition_filter?(
         pf : PartitionedFile,
         expr : LogicalExpr,
-        part_types : Hash(String, Columnar::DataType),
+        part_types : Hash(String, Arrow::DataType),
       ) : Bool
         case expr
         when BinaryExpr
@@ -396,23 +396,23 @@ module Querious
         end
       end
 
-      private def compare_partition_val(raw : String, dt : Columnar::DataType, lit : ScalarValue) : Int32?
+      private def compare_partition_val(raw : String, dt : Arrow::DataType, lit : ScalarValue) : Int32?
         case dt.kind
         when .int8?, .int16?, .int32?, .int64?
           pv = raw.to_i64? || return nil
-          lv = lit.cast_to(Columnar::DataType.int64).value.as(Int64)
+          lv = lit.cast_to(Arrow::DataType.int64).value.as(Int64)
           pv <=> lv
         when .date32?
           pv = FastParse.parse_date32_str(raw)
           lv = if s = lit.value.as?(String)
                  FastParse.parse_date32_str(s)
                else
-                 lit.cast_to(Columnar::DataType.int64).value.as(Int64).to_i32
+                 lit.cast_to(Arrow::DataType.int64).value.as(Int64).to_i32
                end
           pv <=> lv
         when .float32?, .float64?
           pv = raw.to_f64? || return nil
-          lv = lit.cast_to(Columnar::DataType.float64).value.as(Float64)
+          lv = lit.cast_to(Arrow::DataType.float64).value.as(Float64)
           pv <=> lv
         when .boolean?
           low = raw.downcase
@@ -435,10 +435,10 @@ module Querious
       getter files : Array(PartitionedFile)
       getter total_files : Int32
       getter format : ListingFormat
-      getter file_schema : Columnar::Schema
-      getter partition_columns : Array({String, Columnar::DataType})
-      getter full_schema : Columnar::Schema
-      getter schema : Columnar::Schema
+      getter file_schema : Arrow::Schema
+      getter partition_columns : Array({String, Arrow::DataType})
+      getter full_schema : Arrow::Schema
+      getter schema : Arrow::Schema
       getter projection : Array(Int32)?
       getter fetch : Int64?
       getter partitions : Int32
@@ -455,9 +455,9 @@ module Querious
         @files : Array(PartitionedFile),
         @total_files : Int32,
         @format : ListingFormat,
-        @file_schema : Columnar::Schema,
-        @partition_columns : Array({String, Columnar::DataType}),
-        @full_schema : Columnar::Schema,
+        @file_schema : Arrow::Schema,
+        @partition_columns : Array({String, Arrow::DataType}),
+        @full_schema : Arrow::Schema,
         @csv_options : IOFormat::CsvOptions,
         @batch_size : Int32,
         @compression : FileCompression,
@@ -568,14 +568,14 @@ module Querious
     # via `FastCsvBatchStream` or `FastNdjsonBatchStream`, and appending Hive partition
     # columns as zero-copy `ConstantArray`s.
     class ListingBatchStream < RecordBatchStream
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
 
       @store : IOStore::ObjectStore
       @files : Array(PartitionedFile)
       @format : ListingFormat
-      @file_schema : Columnar::Schema
-      @partition_columns : Array({String, Columnar::DataType})
-      @full_schema : Columnar::Schema
+      @file_schema : Arrow::Schema
+      @partition_columns : Array({String, Arrow::DataType})
+      @full_schema : Arrow::Schema
       @csv_options : IOFormat::CsvOptions
       @batch_size : Int32
       @compression : FileCompression
@@ -583,13 +583,13 @@ module Querious
       @on_error : Symbol
       @max_errors : Int64?
       @fetch : Int64?
-      @pool : Columnar::MemoryPool
+      @pool : Arrow::MemoryPool
       @cancel : CancellationToken
 
       # Projection split: indices into `@file_schema` + output mapping
       @out_indices : Array(Int32)
       @file_proj_indices : Array(Int32)
-      @file_proj_schema : Columnar::Schema
+      @file_proj_schema : Arrow::Schema
       @file_idx : Int32 = 0
       @cur_stream : RecordBatchStream? = nil
       @cur_file : PartitionedFile? = nil
@@ -643,7 +643,7 @@ module Querious
           if stream = @cur_stream
             msg = stream.next_message
             case msg
-            when Columnar::RecordBatch
+            when Arrow::RecordBatch
               out_batch = attach_partition_columns(msg, @cur_file.not_nil!)
               @emitted += out_batch.row_count.to_i64
               return out_batch
@@ -725,14 +725,14 @@ module Querious
         end
       end
 
-      private def attach_partition_columns(file_batch : Columnar::RecordBatch, pf : PartitionedFile) : Columnar::RecordBatch
+      private def attach_partition_columns(file_batch : Arrow::RecordBatch, pf : PartitionedFile) : Arrow::RecordBatch
         rc = file_batch.row_count
         n_file_cols = @file_schema.size
         # Map file_col_idx -> position inside `file_batch`
         file_col_pos = {} of Int32 => Int32
         @file_proj_indices.each_with_index { |fci, pos| file_col_pos[fci] = pos }
 
-        cols = Array(Columnar::ColumnArray).new(@out_indices.size)
+        cols = Array(Arrow::ColumnArray).new(@out_indices.size)
         begin
           @out_indices.each do |full_idx|
             if full_idx < n_file_cols
@@ -743,7 +743,7 @@ module Querious
               cols << build_partition_const_col(pf.partition_values[pname]?, pdt, rc)
             end
           end
-          Columnar::RecordBatch.new(@schema, cols, rc, nil)
+          Arrow::RecordBatch.new(@schema, cols, rc, nil)
         rescue ex
           cols.each(&.release)
           raise ex
@@ -752,41 +752,41 @@ module Querious
         end
       end
 
-      private def build_partition_const_col(raw : String?, dt : Columnar::DataType, len : Int32) : Columnar::ColumnArray
-        unit_arr : Columnar::ColumnArray = case dt.kind
+      private def build_partition_const_col(raw : String?, dt : Arrow::DataType, len : Int32) : Arrow::ColumnArray
+        unit_arr : Arrow::ColumnArray = case dt.kind
         when .int8?
-          Columnar::Int8Array.from_nullable([raw.try(&.to_i8)], pool: @pool)
+          Arrow::Int8Array.from_nullable([raw.try(&.to_i8)], pool: @pool)
         when .int16?
-          Columnar::Int16Array.from_nullable([raw.try(&.to_i16)], pool: @pool)
+          Arrow::Int16Array.from_nullable([raw.try(&.to_i16)], pool: @pool)
         when .int32?
-          Columnar::Int32Array.from_nullable([raw.try(&.to_i32)], pool: @pool)
+          Arrow::Int32Array.from_nullable([raw.try(&.to_i32)], pool: @pool)
         when .date32?
           v = raw ? FastParse.parse_date32_str(raw) : nil
-          Columnar::Int32Array.from_nullable([v], pool: @pool, data_type: dt)
+          Arrow::Int32Array.from_nullable([v], pool: @pool, data_type: dt)
         when .int64?
-          Columnar::Int64Array.from_nullable([raw.try(&.to_i64)], pool: @pool)
+          Arrow::Int64Array.from_nullable([raw.try(&.to_i64)], pool: @pool)
         when .timestamp?
           v = raw ? FastParse.parse_timestamp_str(raw, dt) : nil
-          Columnar::Int64Array.from_nullable([v], pool: @pool, data_type: dt)
+          Arrow::Int64Array.from_nullable([v], pool: @pool, data_type: dt)
         when .uint8?
-          Columnar::UInt8Array.from_nullable([raw.try(&.to_u8)], pool: @pool)
+          Arrow::UInt8Array.from_nullable([raw.try(&.to_u8)], pool: @pool)
         when .uint16?
-          Columnar::UInt16Array.from_nullable([raw.try(&.to_u16)], pool: @pool)
+          Arrow::UInt16Array.from_nullable([raw.try(&.to_u16)], pool: @pool)
         when .uint32?
-          Columnar::UInt32Array.from_nullable([raw.try(&.to_u32)], pool: @pool)
+          Arrow::UInt32Array.from_nullable([raw.try(&.to_u32)], pool: @pool)
         when .uint64?
-          Columnar::UInt64Array.from_nullable([raw.try(&.to_u64)], pool: @pool)
+          Arrow::UInt64Array.from_nullable([raw.try(&.to_u64)], pool: @pool)
         when .float32?
-          Columnar::Float32Array.from_nullable([raw.try(&.to_f32)], pool: @pool)
+          Arrow::Float32Array.from_nullable([raw.try(&.to_f32)], pool: @pool)
         when .float64?
-          Columnar::Float64Array.from_nullable([raw.try(&.to_f64)], pool: @pool)
+          Arrow::Float64Array.from_nullable([raw.try(&.to_f64)], pool: @pool)
         when .boolean?
           v = raw ? (raw.downcase == "true") : nil
-          Columnar::BooleanArray.from_nullable([v], pool: @pool)
+          Arrow::BooleanArray.from_nullable([v], pool: @pool)
         else
-          Columnar::Utf8ViewArray.from_nullable([raw], pool: @pool)
+          Arrow::Utf8ViewArray.from_nullable([raw], pool: @pool)
         end
-        Columnar::ConstantArray.new(unit_arr, len)
+        Arrow::ConstantArray.new(unit_arr, len)
       end
     end
   end

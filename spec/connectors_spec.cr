@@ -16,11 +16,11 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         # Schema inference widens Int64 + Float64 -> Float64 and preserves order
         inferred = Querious::Connectors::NdjsonCodec.infer_schema(sample_ndjson.lines)
         inferred.fields.map(&.name).should eq(["id", "name", "score", "active", "note"])
-        inferred[0].data_type.should eq(Querious::Columnar::DataType.int64)
-        inferred[1].data_type.should eq(Querious::Columnar::DataType.utf8_view)
-        inferred[2].data_type.should eq(Querious::Columnar::DataType.float64)
-        inferred[3].data_type.should eq(Querious::Columnar::DataType.boolean)
-        inferred[4].data_type.should eq(Querious::Columnar::DataType.utf8_view)
+        inferred[0].data_type.should eq(Arrow::DataType.int64)
+        inferred[1].data_type.should eq(Arrow::DataType.utf8_view)
+        inferred[2].data_type.should eq(Arrow::DataType.float64)
+        inferred[3].data_type.should eq(Arrow::DataType.boolean)
+        inferred[4].data_type.should eq(Arrow::DataType.utf8_view)
 
         session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
         tbl = Querious::Connectors::NdjsonTable.new(store, "events.ndjson", batch_size: 2)
@@ -38,20 +38,20 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         JSON.parse(out_lines[1]).should eq(JSON.parse(%({"name":"carol","score":30.0,"note":null})))
 
         # Verify all integer/unsigned/float/timestamp types round-trip cleanly
-        full_schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("i8", Querious::Columnar::DataType.int8),
-          Querious::Columnar::Field.new("i16", Querious::Columnar::DataType.int16),
-          Querious::Columnar::Field.new("i32", Querious::Columnar::DataType.int32),
-          Querious::Columnar::Field.new("i64", Querious::Columnar::DataType.int64),
-          Querious::Columnar::Field.new("u8", Querious::Columnar::DataType.uint8),
-          Querious::Columnar::Field.new("u16", Querious::Columnar::DataType.uint16),
-          Querious::Columnar::Field.new("u32", Querious::Columnar::DataType.uint32),
-          Querious::Columnar::Field.new("u64", Querious::Columnar::DataType.uint64),
-          Querious::Columnar::Field.new("f32", Querious::Columnar::DataType.float32),
-          Querious::Columnar::Field.new("f64", Querious::Columnar::DataType.float64),
-          Querious::Columnar::Field.new("flag", Querious::Columnar::DataType.boolean),
-          Querious::Columnar::Field.new("ts", Querious::Columnar::DataType.timestamp(Querious::Columnar::TimeUnit::Millisecond)),
-          Querious::Columnar::Field.new("text", Querious::Columnar::DataType.utf8_view),
+        full_schema = Arrow::Schema.new([
+          Arrow::Field.new("i8", Arrow::DataType.int8),
+          Arrow::Field.new("i16", Arrow::DataType.int16),
+          Arrow::Field.new("i32", Arrow::DataType.int32),
+          Arrow::Field.new("i64", Arrow::DataType.int64),
+          Arrow::Field.new("u8", Arrow::DataType.uint8),
+          Arrow::Field.new("u16", Arrow::DataType.uint16),
+          Arrow::Field.new("u32", Arrow::DataType.uint32),
+          Arrow::Field.new("u64", Arrow::DataType.uint64),
+          Arrow::Field.new("f32", Arrow::DataType.float32),
+          Arrow::Field.new("f64", Arrow::DataType.float64),
+          Arrow::Field.new("flag", Arrow::DataType.boolean),
+          Arrow::Field.new("ts", Arrow::DataType.timestamp(Arrow::TimeUnit::Millisecond)),
+          Arrow::Field.new("text", Arrow::DataType.utf8_view),
         ])
         typed_lines = [
           %({"i8":-5,"i16":-300,"i32":-70000,"i64":-9000000000,"u8":200,"u16":60000,"u32":3000000000,"u64":5000000000,"f32":1.5,"f64":2.25,"flag":true,"ts":1700000000000,"text":"hello"}),
@@ -60,12 +60,12 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         batch = Querious::Connectors::NdjsonCodec.parse_lines(typed_lines, full_schema, pool)
         begin
           batch.row_count.should eq(2)
-          batch["i8"].as(Querious::Columnar::Int8Array)[0].should eq(-5_i8)
-          batch["i8"].as(Querious::Columnar::Int8Array)[1].should be_nil
-          batch["u64"].as(Querious::Columnar::UInt64Array)[0].should eq(5_000_000_000_u64)
-          batch["u64"].as(Querious::Columnar::UInt64Array)[1].should be_nil
-          batch["ts"].as(Querious::Columnar::Int64Array)[0].should eq(1_700_000_000_000_i64)
-          batch["f32"].as(Querious::Columnar::Float32Array)[0].should eq(1.5_f32)
+          batch["i8"].as(Arrow::Int8Array)[0].should eq(-5_i8)
+          batch["i8"].as(Arrow::Int8Array)[1].should be_nil
+          batch["u64"].as(Arrow::UInt64Array)[0].should eq(5_000_000_000_u64)
+          batch["u64"].as(Arrow::UInt64Array)[1].should be_nil
+          batch["ts"].as(Arrow::Int64Array)[0].should eq(1_700_000_000_000_i64)
+          batch["f32"].as(Arrow::Float32Array)[0].should eq(1.5_f32)
 
           serialized = String.build { |io| Querious::Connectors::NdjsonCodec.write_batch(io, batch) }
           serialized.lines.size.should eq(2)
@@ -82,9 +82,9 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         tmp_path = File.tempname("querious_tail", ".ndjson")
         begin
           File.write(tmp_path, %({"id":1,"val":"a"}\n))
-          schema = Querious::Columnar::Schema.new([
-            Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64),
-            Querious::Columnar::Field.new("val", Querious::Columnar::DataType.utf8_view),
+          schema = Arrow::Schema.new([
+            Arrow::Field.new("id", Arrow::DataType.int64),
+            Arrow::Field.new("val", Arrow::DataType.utf8_view),
           ])
 
           store = Querious::IOStore::LocalObjectStore.new
@@ -115,8 +115,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           vals = [] of String
           begin
             batches.each do |b|
-              id_col = b["id"].as(Querious::Columnar::Int64Array)
-              val_col = b["val"].as(Querious::Columnar::Utf8ViewArray)
+              id_col = b["id"].as(Arrow::Int64Array)
+              val_col = b["val"].as(Arrow::Utf8ViewArray)
               b.row_count.times do |i|
                 ids << id_col[i].not_nil!
                 vals << val_col[i].not_nil!
@@ -136,10 +136,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
   end
 
   describe "Debezium CDC Connector (DebeziumCdcDecoder & CdcStreamTable)" do
-    orders_schema = Querious::Columnar::Schema.new([
-      Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64, nullable: false),
-      Querious::Columnar::Field.new("region", Querious::Columnar::DataType.utf8_view, nullable: false),
-      Querious::Columnar::Field.new("amount", Querious::Columnar::DataType.float64, nullable: false),
+    orders_schema = Arrow::Schema.new([
+      Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+      Arrow::Field.new("region", Arrow::DataType.utf8_view, nullable: false),
+      Arrow::Field.new("amount", Arrow::DataType.float64, nullable: false),
     ])
 
     it "decodes direct and payload-enveloped Debezium c/r/u/d events into ChangelogOp batches" do
@@ -164,7 +164,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             Querious::ChangelogOp::UpdateAfter,
             Querious::ChangelogOp::Delete,
           ])
-          batch["amount"].as(Querious::Columnar::Float64Array).to_a.should eq([10.0, 20.0, 10.0, 35.0, 20.0])
+          batch["amount"].as(Arrow::Float64Array).to_a.should eq([10.0, 20.0, 10.0, 35.0, 20.0])
         ensure
           batch.release
         end
@@ -237,10 +237,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
   end
 
   describe "Streaming Network Transports (SSE, WebSocket)" do
-    tick_schema = Querious::Columnar::Schema.new([
-      Querious::Columnar::Field.new("seq", Querious::Columnar::DataType.int64, nullable: false),
-      Querious::Columnar::Field.new("symbol", Querious::Columnar::DataType.utf8_view, nullable: false),
-      Querious::Columnar::Field.new("price", Querious::Columnar::DataType.float64, nullable: false),
+    tick_schema = Arrow::Schema.new([
+      Arrow::Field.new("seq", Arrow::DataType.int64, nullable: false),
+      Arrow::Field.new("symbol", Arrow::DataType.utf8_view, nullable: false),
+      Arrow::Field.new("price", Arrow::DataType.float64, nullable: false),
     ])
 
     it "streams Server-Sent Events (SSE) from an HTTP::Server into a SQL LIMIT query with clean early cancellation" do
@@ -291,8 +291,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           begin
             batches.each do |b|
               b.column_count.should eq(2) # projection pushdown verified
-              s_col = b["seq"].as(Querious::Columnar::Int64Array)
-              p_col = b["price"].as(Querious::Columnar::Float64Array)
+              s_col = b["seq"].as(Arrow::Int64Array)
+              p_col = b["price"].as(Arrow::Float64Array)
               b.row_count.times do |i|
                 seqs << s_col[i].not_nil!
                 prices << p_col[i].not_nil!
@@ -349,7 +349,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           seqs = [] of Int64
           begin
             batches.each do |b|
-              s_col = b["seq"].as(Querious::Columnar::Int64Array)
+              s_col = b["seq"].as(Arrow::Int64Array)
               b.row_count.times { |i| seqs << s_col[i].not_nil! }
             end
           ensure
@@ -402,8 +402,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           begin
             batches.each do |b|
               b.column_count.should eq(2)
-              sym = b["symbol"].as(Querious::Columnar::Utf8ViewArray)
-              prc = b["price"].as(Querious::Columnar::Float64Array)
+              sym = b["symbol"].as(Arrow::Utf8ViewArray)
+              prc = b["price"].as(Arrow::Float64Array)
               b.row_count.times do |i|
                 symbols << sym[i].not_nil!
                 prices << prc[i].not_nil!
@@ -440,10 +440,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         begin
           out.size.should eq(1)
           b = out[0]
-          b["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
-          b["note"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["line one\nline two", "she said \"hi\"\nnext line", "plain"])
+          b["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
+          b["note"].as(Arrow::Utf8ViewArray).to_a.should eq(["line one\nline two", "she said \"hi\"\nnext line", "plain"])
           # Row 0: quoted `""` => valid empty string ""; Row 1: unquoted empty => NULL!
-          tags = b["tag"].as(Querious::Columnar::Utf8ViewArray)
+          tags = b["tag"].as(Arrow::Utf8ViewArray)
           tags.null?(0).should be_false
           tags[0].should eq("")
           tags.null?(1).should be_true
@@ -461,8 +461,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           session.register_table("local_notes", ltbl)
           lout = session.collect(session.sql("SELECT id, note, tag FROM local_notes ORDER BY id"))
           begin
-            lout[0]["note"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["line one\nline two", "she said \"hi\"\nnext line", "plain"])
-            lout[0]["tag"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["", nil, "ok"])
+            lout[0]["note"].as(Arrow::Utf8ViewArray).to_a.should eq(["line one\nline two", "she said \"hi\"\nnext line", "plain"])
+            lout[0]["tag"].as(Arrow::Utf8ViewArray).to_a.should eq(["", nil, "ok"])
           ensure
             lout.each(&.release)
           end
@@ -472,9 +472,9 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
         # Trailing non-whitespace after closing quote before delimiter must raise Error
         store.put("bad_quote.csv", "a,b\n\"hello\"junk,1\n".to_slice)
-        bad_schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("a", Querious::Columnar::DataType.utf8_view),
-          Querious::Columnar::Field.new("b", Querious::Columnar::DataType.int64),
+        bad_schema = Arrow::Schema.new([
+          Arrow::Field.new("a", Arrow::DataType.utf8_view),
+          Arrow::Field.new("b", Arrow::DataType.int64),
         ])
         bad_tbl = Querious::IOFormat::CsvTable.new(store, "bad_quote.csv", schema: bad_schema)
         session.register_table("bad_quote", bad_tbl)
@@ -499,10 +499,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           CSV
         store.put("custom.csv", custom_csv.to_slice)
 
-        schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64),
-          Querious::Columnar::Field.new("label", Querious::Columnar::DataType.utf8_view),
-          Querious::Columnar::Field.new("val", Querious::Columnar::DataType.int64),
+        schema = Arrow::Schema.new([
+          Arrow::Field.new("id", Arrow::DataType.int64),
+          Arrow::Field.new("label", Arrow::DataType.utf8_view),
+          Arrow::Field.new("val", Arrow::DataType.int64),
         ])
         opts = Querious::IOFormat::CsvOptions.new(
           has_header: true,
@@ -519,25 +519,25 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
         out = session.collect(session.sql("SELECT id, label, val FROM custom ORDER BY id"))
         begin
-          out[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 4_i64])
-          out[0]["label"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["it's ok", nil])
-          out[0]["val"].as(Querious::Columnar::Int64Array).to_a.should eq([10_i64, 40_i64])
+          out[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 4_i64])
+          out[0]["label"].as(Arrow::Utf8ViewArray).to_a.should eq(["it's ok", nil])
+          out[0]["val"].as(Arrow::Int64Array).to_a.should eq([10_i64, 40_i64])
         ensure
           out.each(&.release)
         end
 
         # Full numeric & temporal CSV type coverage (Int8/16, UInt8..64, Float32, Date32, Timestamp, Duration)
-        typed_schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("i8", Querious::Columnar::DataType.int8),
-          Querious::Columnar::Field.new("i16", Querious::Columnar::DataType.int16),
-          Querious::Columnar::Field.new("u8", Querious::Columnar::DataType.uint8),
-          Querious::Columnar::Field.new("u16", Querious::Columnar::DataType.uint16),
-          Querious::Columnar::Field.new("u32", Querious::Columnar::DataType.uint32),
-          Querious::Columnar::Field.new("u64", Querious::Columnar::DataType.uint64),
-          Querious::Columnar::Field.new("f32", Querious::Columnar::DataType.float32),
-          Querious::Columnar::Field.new("dt", Querious::Columnar::DataType.date32),
-          Querious::Columnar::Field.new("ts", Querious::Columnar::DataType.timestamp(Querious::Columnar::TimeUnit::Millisecond)),
-          Querious::Columnar::Field.new("dur", Querious::Columnar::DataType.duration(Querious::Columnar::TimeUnit::Millisecond)),
+        typed_schema = Arrow::Schema.new([
+          Arrow::Field.new("i8", Arrow::DataType.int8),
+          Arrow::Field.new("i16", Arrow::DataType.int16),
+          Arrow::Field.new("u8", Arrow::DataType.uint8),
+          Arrow::Field.new("u16", Arrow::DataType.uint16),
+          Arrow::Field.new("u32", Arrow::DataType.uint32),
+          Arrow::Field.new("u64", Arrow::DataType.uint64),
+          Arrow::Field.new("f32", Arrow::DataType.float32),
+          Arrow::Field.new("dt", Arrow::DataType.date32),
+          Arrow::Field.new("ts", Arrow::DataType.timestamp(Arrow::TimeUnit::Millisecond)),
+          Arrow::Field.new("dur", Arrow::DataType.duration(Arrow::TimeUnit::Millisecond)),
         ])
         typed_csv = "i8,i16,u8,u16,u32,u64,f32,dt,ts,dur\n" \
                     "-7,-300,200,60000,3000000000,9000000000,1.25,2024-05-01,2024-05-01T12:30:00.500Z,250ms\n" \
@@ -549,18 +549,18 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         begin
           b = tout[0]
           b.row_count.should eq(2)
-          b["i8"].as(Querious::Columnar::Int8Array).to_a.should eq([-7_i8, nil])
-          b["i16"].as(Querious::Columnar::Int16Array).to_a.should eq([-300_i16, nil])
-          b["u8"].as(Querious::Columnar::UInt8Array).to_a.should eq([200_u8, nil])
-          b["u16"].as(Querious::Columnar::UInt16Array).to_a.should eq([60000_u16, nil])
-          b["u32"].as(Querious::Columnar::UInt32Array).to_a.should eq([3_000_000_000_u32, nil])
-          b["u64"].as(Querious::Columnar::UInt64Array).to_a.should eq([9_000_000_000_u64, nil])
-          b["f32"].as(Querious::Columnar::Float32Array).to_a.should eq([1.25_f32, nil])
+          b["i8"].as(Arrow::Int8Array).to_a.should eq([-7_i8, nil])
+          b["i16"].as(Arrow::Int16Array).to_a.should eq([-300_i16, nil])
+          b["u8"].as(Arrow::UInt8Array).to_a.should eq([200_u8, nil])
+          b["u16"].as(Arrow::UInt16Array).to_a.should eq([60000_u16, nil])
+          b["u32"].as(Arrow::UInt32Array).to_a.should eq([3_000_000_000_u32, nil])
+          b["u64"].as(Arrow::UInt64Array).to_a.should eq([9_000_000_000_u64, nil])
+          b["f32"].as(Arrow::Float32Array).to_a.should eq([1.25_f32, nil])
           expected_days = Querious::Connectors::FastParse.civil_to_days(2024, 5, 1)
-          b["dt"].as(Querious::Columnar::Int32Array).to_a.should eq([expected_days, nil])
+          b["dt"].as(Arrow::Int32Array).to_a.should eq([expected_days, nil])
           expected_ts = Time.parse_rfc3339("2024-05-01T12:30:00.500Z").to_unix_ms.to_i64
-          b["ts"].as(Querious::Columnar::Int64Array).to_a.should eq([expected_ts, nil])
-          b["dur"].as(Querious::Columnar::Int64Array).to_a.should eq([250_i64, nil])
+          b["ts"].as(Arrow::Int64Array).to_a.should eq([expected_ts, nil])
+          b["dur"].as(Arrow::Int64Array).to_a.should eq([250_i64, nil])
         ensure
           tout.each(&.release)
         end
@@ -571,14 +571,14 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
       with_checked_pool do |pool|
         store = Querious::IOStore::MemoryObjectStore.new
         session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-        schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64, nullable: false),
-          Querious::Columnar::Field.new("msg", Querious::Columnar::DataType.utf8_view, nullable: true),
+        schema = Arrow::Schema.new([
+          Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+          Arrow::Field.new("msg", Arrow::DataType.utf8_view, nullable: true),
         ])
-        batch = Querious::Columnar::RecordBatch.new(schema, [
-          Querious::Columnar::Int64Array.from_values([1_i64, 2_i64, 3_i64], pool: pool),
-          Querious::Columnar::Utf8ViewArray.from_nullable(["alpha", "", nil], pool: pool),
-        ] of Querious::Columnar::ColumnArray)
+        batch = Arrow::RecordBatch.new(schema, [
+          Arrow::Int64Array.from_values([1_i64, 2_i64, 3_i64], pool: pool),
+          Arrow::Utf8ViewArray.from_nullable(["alpha", "", nil], pool: pool),
+        ] of Arrow::ColumnArray)
         src = session.register_batches("src", schema, [batch])
 
         begin
@@ -590,8 +590,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             session.register_table("c_#{tag}", csv_tbl)
             cout = session.collect(session.sql("SELECT id, msg FROM c_#{tag} ORDER BY id"))
             begin
-              cout[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
-              cout[0]["msg"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["alpha", "", nil])
+              cout[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
+              cout[0]["msg"].as(Arrow::Utf8ViewArray).to_a.should eq(["alpha", "", nil])
             ensure
               cout.each(&.release)
             end
@@ -603,8 +603,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             session.register_table("j_#{tag}", json_tbl)
             jout = session.collect(session.sql("SELECT id, msg FROM j_#{tag} ORDER BY id"))
             begin
-              jout[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
-              jout[0]["msg"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["alpha", "", nil])
+              jout[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
+              jout[0]["msg"].as(Arrow::Utf8ViewArray).to_a.should eq(["alpha", "", nil])
             ensure
               jout.each(&.release)
             end
@@ -619,16 +619,16 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
   describe "Expanded NDJSON (Nested Struct/List, JSON Arrays, Multiline, Error Limit, ISO-8601, ConstantArray)" do
     it "decodes and encodes nested StructArray & ListArray, formats Timestamp/Date32 as ISO-8601, and unwraps ConstantArray in write_row" do
       with_checked_pool do |pool|
-        user_dt = Querious::Columnar::DataType.struct_type([
-          {"name", Querious::Columnar::DataType.utf8_view},
-          {"age", Querious::Columnar::DataType.int64},
+        user_dt = Arrow::DataType.struct_type([
+          {"name", Arrow::DataType.utf8_view},
+          {"age", Arrow::DataType.int64},
         ])
-        schema = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64),
-          Querious::Columnar::Field.new("dt", Querious::Columnar::DataType.date32),
-          Querious::Columnar::Field.new("ts", Querious::Columnar::DataType.timestamp(Querious::Columnar::TimeUnit::Millisecond)),
-          Querious::Columnar::Field.new("tags", Querious::Columnar::DataType.list(Querious::Columnar::DataType.utf8_view)),
-          Querious::Columnar::Field.new("user", user_dt),
+        schema = Arrow::Schema.new([
+          Arrow::Field.new("id", Arrow::DataType.int64),
+          Arrow::Field.new("dt", Arrow::DataType.date32),
+          Arrow::Field.new("ts", Arrow::DataType.timestamp(Arrow::TimeUnit::Millisecond)),
+          Arrow::Field.new("tags", Arrow::DataType.list(Arrow::DataType.utf8_view)),
+          Arrow::Field.new("user", user_dt),
         ])
 
         lines = [
@@ -639,18 +639,18 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         batch = Querious::Connectors::NdjsonCodec.parse_lines(lines, schema, pool)
         begin
           batch.row_count.should eq(2)
-          tags = batch["tags"].as(Querious::Columnar::ListArray)
+          tags = batch["tags"].as(Arrow::ListArray)
           tags.null?(0).should be_false
           tags.null?(1).should be_true
-          s0 = tags.list_slice(0).as(Querious::Columnar::Utf8ViewArray)
+          s0 = tags.list_slice(0).as(Arrow::Utf8ViewArray)
           s0.to_a.should eq(["a", "b"])
           s0.release
 
-          u = batch["user"].as(Querious::Columnar::StructArray)
+          u = batch["user"].as(Arrow::StructArray)
           u.null?(0).should be_false
           u.null?(1).should be_true
-          u.child("name").as(Querious::Columnar::Utf8ViewArray)[0].should eq("alice")
-          u.child("age").as(Querious::Columnar::Int64Array)[0].should eq(30_i64)
+          u.child("name").as(Arrow::Utf8ViewArray)[0].should eq("alice")
+          u.child("age").as(Arrow::Int64Array)[0].should eq(30_i64)
 
           # Round-trip encode via write_batch (verifying nested JSON + ISO-8601 Timestamp/Date32)
           encoded = String.build { |io| Querious::Connectors::NdjsonCodec.write_batch(io, batch) }
@@ -667,14 +667,14 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           j1["user"].raw.should be_nil
 
           # Verify write_row unwraps ConstantArray cleanly!
-          const_schema = Querious::Columnar::Schema.new([
-            Querious::Columnar::Field.new("env", Querious::Columnar::DataType.utf8_view),
-            Querious::Columnar::Field.new("n", Querious::Columnar::DataType.int64),
+          const_schema = Arrow::Schema.new([
+            Arrow::Field.new("env", Arrow::DataType.utf8_view),
+            Arrow::Field.new("n", Arrow::DataType.int64),
           ])
-          unit_str = Querious::Columnar::Utf8ViewArray.from_values(["prod"], pool: pool)
-          const_batch = Querious::Columnar::RecordBatch.new(const_schema, [
-            Querious::Columnar::ConstantArray.new(unit_str, 3).as(Querious::Columnar::ColumnArray),
-            Querious::Columnar::Int64Array.from_values([10_i64, 20_i64, 30_i64], pool: pool).as(Querious::Columnar::ColumnArray),
+          unit_str = Arrow::Utf8ViewArray.from_values(["prod"], pool: pool)
+          const_batch = Arrow::RecordBatch.new(const_schema, [
+            Arrow::ConstantArray.new(unit_str, 3).as(Arrow::ColumnArray),
+            Arrow::Int64Array.from_values([10_i64, 20_i64, 30_i64], pool: pool).as(Arrow::ColumnArray),
           ])
           begin
             row2 = Querious::Connectors::NdjsonCodec.row_to_json(const_batch, 2)
@@ -705,8 +705,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         session.register_table("arr_tbl", Querious::Connectors::NdjsonTable.new(store, "items.json"))
         out1 = session.collect(session.sql("SELECT id, name FROM arr_tbl ORDER BY id"))
         begin
-          out1[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
-          out1[0]["name"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["alpha", "beta", "gamma"])
+          out1[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
+          out1[0]["name"].as(Arrow::Utf8ViewArray).to_a.should eq(["alpha", "beta", "gamma"])
         ensure
           out1.each(&.release)
         end
@@ -726,8 +726,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         session.register_table("pretty_tbl", Querious::Connectors::NdjsonTable.new(store, "pretty.json", multiline: true))
         out2 = session.collect(session.sql("SELECT id, name FROM pretty_tbl ORDER BY id"))
         begin
-          out2[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([10_i64, 20_i64])
-          out2[0]["name"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["first", "second"])
+          out2[0]["id"].as(Arrow::Int64Array).to_a.should eq([10_i64, 20_i64])
+          out2[0]["name"].as(Arrow::Utf8ViewArray).to_a.should eq(["first", "second"])
         ensure
           out2.each(&.release)
         end
@@ -740,17 +740,17 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           {"id": 2, "name": "ok2"}
           NDJSON
         store.put("dirty.ndjson", bad_ndjson.to_slice)
-        sch = Querious::Columnar::Schema.new([
-          Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64),
-          Querious::Columnar::Field.new("name", Querious::Columnar::DataType.utf8_view),
+        sch = Arrow::Schema.new([
+          Arrow::Field.new("id", Arrow::DataType.int64),
+          Arrow::Field.new("name", Arrow::DataType.utf8_view),
         ])
 
         # With max_errors: 2 -> succeeds and yields the 2 valid rows
         session.register_table("dirty_ok", Querious::Connectors::NdjsonTable.new(store, "dirty.ndjson", schema: sch, on_error: :skip, max_errors: 2_i64))
         out3 = session.collect(session.sql("SELECT id, name FROM dirty_ok ORDER BY id"))
         begin
-          out3[0]["id"].as(Querious::Columnar::Int64Array).to_a.should eq([1_i64, 2_i64])
-          out3[0]["name"].as(Querious::Columnar::Utf8ViewArray).to_a.should eq(["ok1", "ok2"])
+          out3[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64])
+          out3[0]["name"].as(Arrow::Utf8ViewArray).to_a.should eq(["ok1", "ok2"])
         ensure
           out3.each(&.release)
         end
@@ -796,9 +796,9 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         phys_pruned.explain.should contain("files=2/4")
         out_p = session.collect(q_pruned)
         begin
-          out_p[0]["region"].as(Querious::Columnar::Utf8ViewArray)[0].should eq("us-east")
-          out_p[0]["total"].as(Querious::Columnar::Float64Array)[0].should eq(60.0)
-          out_p[0]["cnt"].as(Querious::Columnar::Int64Array)[0].should eq(3_i64)
+          out_p[0]["region"].as(Arrow::Utf8ViewArray)[0].should eq("us-east")
+          out_p[0]["total"].as(Arrow::Float64Array)[0].should eq(60.0)
+          out_p[0]["cnt"].as(Arrow::Int64Array)[0].should eq(3_i64)
         ensure
           out_p.each(&.release)
         end
@@ -813,8 +813,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         begin
           rows = [] of {String, Float64}
           out_par.each do |b|
-            r_col = b["region"].as(Querious::Columnar::Utf8ViewArray)
-            t_col = b["total"].as(Querious::Columnar::Float64Array)
+            r_col = b["region"].as(Arrow::Utf8ViewArray)
+            t_col = b["total"].as(Arrow::Float64Array)
             b.row_count.times { |i| rows << {r_col[i].not_nil!, t_col[i].not_nil!} }
           end
           rows.should eq([{"eu-west", 150.0}, {"us-east", 60.0}])
@@ -837,8 +837,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         begin
           res = [] of {String, Int64}
           out_nd.each do |b|
-            sc = b["service"].as(Querious::Columnar::Utf8ViewArray)
-            lc = b["s"].as(Querious::Columnar::Int64Array)
+            sc = b["service"].as(Arrow::Utf8ViewArray)
+            lc = b["s"].as(Arrow::Int64Array)
             b.row_count.times { |i| res << {sc[i].not_nil!, lc[i].not_nil!} }
           end
           res.should eq([{"api", 30_i64}, {"db", 50_i64}])

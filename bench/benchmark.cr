@@ -94,12 +94,12 @@ module ConnectorsBench
     json_mode = ARGV.includes?("--json")
     results = [] of BenchResult
 
-    pool = Querious::Columnar::MemoryPool.new
-    schema = Querious::Columnar::Schema.new([
-      Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64, nullable: false),
-      Querious::Columnar::Field.new("region", Querious::Columnar::DataType.utf8_view, nullable: false),
-      Querious::Columnar::Field.new("amount", Querious::Columnar::DataType.float64, nullable: false),
-      Querious::Columnar::Field.new("active", Querious::Columnar::DataType.boolean, nullable: false),
+    pool = Arrow::MemoryPool.new
+    schema = Arrow::Schema.new([
+      Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+      Arrow::Field.new("region", Arrow::DataType.utf8_view, nullable: false),
+      Arrow::Field.new("amount", Arrow::DataType.float64, nullable: false),
+      Arrow::Field.new("active", Arrow::DataType.boolean, nullable: false),
     ])
 
     regions = ["us-east", "us-west", "eu-west", "ap-south"]
@@ -142,7 +142,7 @@ module ConnectorsBench
         loop do
           msg = stream.next_message
           break if msg.is_a?(Querious::EndOfStream)
-          if msg.is_a?(Querious::Columnar::RecordBatch)
+          if msg.is_a?(Arrow::RecordBatch)
             total_rows += msg.row_count
             msg.release
           end
@@ -169,7 +169,7 @@ module ConnectorsBench
         loop do
           msg = stream.next_message
           break if msg.is_a?(Querious::EndOfStream)
-          if msg.is_a?(Querious::Columnar::RecordBatch)
+          if msg.is_a?(Arrow::RecordBatch)
             total_rows += msg.row_count
             msg.release
           end

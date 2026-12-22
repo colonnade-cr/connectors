@@ -4,8 +4,8 @@ require "querious-engine"
 
 module Querious
   module Connectors
-    # Decodes Debezium-format JSON CDC events into off-GC `Columnar::RecordBatch`es
-    # carrying a `ChangelogOp` sidecar (`ops : Columnar::Int8Array`).
+    # Decodes Debezium-format JSON CDC events into off-GC `Arrow::RecordBatch`es
+    # carrying a `ChangelogOp` sidecar (`ops : Arrow::Int8Array`).
     #
     # Supports both direct Debezium event objects:
     #   `{"op":"u", "before":{...}, "after":{...}, "ts_ms": 1700000000000}`
@@ -23,19 +23,19 @@ module Querious
       # Decodes a single Debezium CDC JSON string into a changelog `RecordBatch`.
       def decode_event(
         event_json : String,
-        schema : Columnar::Schema,
-        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
-      ) : Columnar::RecordBatch
+        schema : Arrow::Schema,
+        pool : Arrow::MemoryPool = Arrow::MemoryPool.default,
+      ) : Arrow::RecordBatch
         decode_events([event_json], schema, pool)
       end
 
       # Decodes an enumerable of Debezium CDC JSON strings into a single
-      # changelog `RecordBatch` with `ops : Columnar::Int8Array`.
+      # changelog `RecordBatch` with `ops : Arrow::Int8Array`.
       def decode_events(
         events : Enumerable(String),
-        schema : Columnar::Schema,
-        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
-      ) : Columnar::RecordBatch
+        schema : Arrow::Schema,
+        pool : Arrow::MemoryPool = Arrow::MemoryPool.default,
+      ) : Arrow::RecordBatch
         parsed = [] of JSON::Any
         events.each do |raw|
           stripped = raw.strip
@@ -48,9 +48,9 @@ module Querious
       # Decodes pre-parsed Debezium `JSON::Any` events into a changelog `RecordBatch`.
       def decode_any(
         events : Enumerable(JSON::Any),
-        schema : Columnar::Schema,
-        pool : Columnar::MemoryPool = Columnar::MemoryPool.default,
-      ) : Columnar::RecordBatch
+        schema : Arrow::Schema,
+        pool : Arrow::MemoryPool = Arrow::MemoryPool.default,
+      ) : Arrow::RecordBatch
         rows = [] of JSON::Any
         ops = [] of Int8
 
@@ -59,10 +59,10 @@ module Querious
         end
 
         cols = NdjsonCodec.build_columns(rows, schema, pool)
-        ops_arr : Columnar::Int8Array? = nil
+        ops_arr : Arrow::Int8Array? = nil
         begin
-          ops_arr = Columnar::Int8Array.from_values(ops, pool: pool)
-          Columnar::RecordBatch.new(schema, cols, rows.size, nil, ops_arr)
+          ops_arr = Arrow::Int8Array.from_values(ops, pool: pool)
+          Arrow::RecordBatch.new(schema, cols, rows.size, nil, ops_arr)
         rescue ex
           cols.each(&.release)
           ops_arr.try(&.release)
@@ -125,13 +125,13 @@ module Querious
     class CdcStreamTable
       include TableProvider
 
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
       getter channel : Channel(String)?
       getter events : Array(String)?
       getter batch_size : Int32
 
       def initialize(
-        @schema : Columnar::Schema,
+        @schema : Arrow::Schema,
         @channel : Channel(String),
         @batch_size : Int32 = 1,
       )
@@ -140,7 +140,7 @@ module Querious
       end
 
       def initialize(
-        @schema : Columnar::Schema,
+        @schema : Arrow::Schema,
         @events : Array(String),
         @batch_size : Int32 = 1024,
       )
@@ -163,8 +163,8 @@ module Querious
 
     # Physical scan operator for `CdcStreamTable`.
     class CdcScanExec < ExecutionPlan
-      getter full_schema : Columnar::Schema
-      getter schema : Columnar::Schema
+      getter full_schema : Arrow::Schema
+      getter schema : Arrow::Schema
       getter channel : Channel(String)?
       getter events : Array(String)?
       getter batch_size : Int32
@@ -172,7 +172,7 @@ module Querious
       getter fetch : Int64?
 
       def initialize(
-        @full_schema : Columnar::Schema,
+        @full_schema : Arrow::Schema,
         @channel : Channel(String)?,
         @events : Array(String)?,
         @batch_size : Int32 = 1,
@@ -220,12 +220,12 @@ module Querious
       end
 
       private class ChannelCdcStream < RecordBatchStream
-        getter schema : Columnar::Schema
+        getter schema : Arrow::Schema
 
         @channel : Channel(String)
         @batch_size : Int32
         @fetch : Int64?
-        @pool : Columnar::MemoryPool
+        @pool : Arrow::MemoryPool
         @cancellation : CancellationToken
         @emitted = 0_i64
         @closed = Atomic(Bool).new(false)
@@ -286,12 +286,12 @@ module Querious
       end
 
       private class ReplayCdcStream < RecordBatchStream
-        getter schema : Columnar::Schema
+        getter schema : Arrow::Schema
 
         @events : Array(String)
         @batch_size : Int32
         @fetch : Int64?
-        @pool : Columnar::MemoryPool
+        @pool : Arrow::MemoryPool
         @cancellation : CancellationToken
         @index = 0
         @emitted = 0_i64

@@ -217,12 +217,12 @@ module Querious
 
       # Parses an ISO-8601 / RFC-3339 timestamp string (or integer epoch value) into `Int64`
       # scaled to `dt.time_unit`.
-      def parse_timestamp(ptr : Pointer(UInt8), len : Int32, dt : Columnar::DataType) : Int64
+      def parse_timestamp(ptr : Pointer(UInt8), len : Int32, dt : Arrow::DataType) : Int64
         s = String.new(ptr, len)
         parse_timestamp_str(s, dt)
       end
 
-      def parse_timestamp_str(s : String, dt : Columnar::DataType) : Int64
+      def parse_timestamp_str(s : String, dt : Arrow::DataType) : Int64
         if num = s.to_i64?
           return num
         end
@@ -244,19 +244,19 @@ module Querious
           raise CastError.new("Invalid ISO-8601 Timestamp value #{s.inspect}: #{ex.message}")
         end
         case dt.time_unit
-        when Columnar::TimeUnit::Second      then t.to_unix.to_i64
-        when Columnar::TimeUnit::Millisecond then t.to_unix_ms.to_i64
-        when Columnar::TimeUnit::Microsecond then (t.to_unix_ns // 1_000).to_i64
-        else                                      t.to_unix_ns.to_i64
+        when Arrow::TimeUnit::Second      then t.to_unix.to_i64
+        when Arrow::TimeUnit::Millisecond then t.to_unix_ms.to_i64
+        when Arrow::TimeUnit::Microsecond then (t.to_unix_ns // 1_000).to_i64
+        else                                   t.to_unix_ns.to_i64
         end
       end
 
       # Formats a `Timestamp` value (`Int64` in `dt.time_unit`) as RFC-3339 / ISO-8601 UTC string.
-      def format_timestamp(val : Int64, dt : Columnar::DataType, io : IO) : Nil
+      def format_timestamp(val : Int64, dt : Arrow::DataType, io : IO) : Nil
         sec, nsec = case dt.time_unit
-                    when Columnar::TimeUnit::Second
+                    when Arrow::TimeUnit::Second
                       {val, 0_i32}
-                    when Columnar::TimeUnit::Millisecond
+                    when Arrow::TimeUnit::Millisecond
                       q = val.tdiv(1_000_i64)
                       r = val.remainder(1_000_i64)
                       if r < 0
@@ -264,7 +264,7 @@ module Querious
                         r += 1_000_i64
                       end
                       {q, (r * 1_000_000_i64).to_i32}
-                    when Columnar::TimeUnit::Microsecond
+                    when Arrow::TimeUnit::Microsecond
                       q = val.tdiv(1_000_000_i64)
                       r = val.remainder(1_000_000_i64)
                       if r < 0
@@ -311,13 +311,13 @@ module Querious
         _ = t
       end
 
-      def format_timestamp(val : Int64, dt : Columnar::DataType) : String
+      def format_timestamp(val : Int64, dt : Arrow::DataType) : String
         String.build(30) { |io| format_timestamp(val, dt, io) }
       end
 
       # Parses a `Duration` value (integer or unit-suffixed string like `100ms`, `2s`, `50us`, `500ns`)
       # scaled to `dt.time_unit`.
-      def parse_duration(ptr : Pointer(UInt8), len : Int32, dt : Columnar::DataType) : Int64
+      def parse_duration(ptr : Pointer(UInt8), len : Int32, dt : Arrow::DataType) : Int64
         s = String.new(ptr, len)
         if num = s.to_i64?
           return num
@@ -335,10 +335,10 @@ module Querious
           raise CastError.new("Invalid Duration value #{s.inspect}")
         end
         case dt.time_unit
-        when Columnar::TimeUnit::Second      then ns_val // 1_000_000_000_i64
-        when Columnar::TimeUnit::Millisecond then ns_val // 1_000_000_i64
-        when Columnar::TimeUnit::Microsecond then ns_val // 1_000_i64
-        else                                      ns_val
+        when Arrow::TimeUnit::Second      then ns_val // 1_000_000_000_i64
+        when Arrow::TimeUnit::Millisecond then ns_val // 1_000_000_i64
+        when Arrow::TimeUnit::Microsecond then ns_val // 1_000_i64
+        else                                   ns_val
         end
       end
 
@@ -356,18 +356,18 @@ module Querious
 
     # Direct bit-packed columnar BooleanArray builder avoiding intermediate `Array(Bool?)`.
     class FastBooleanArrayBuilder
-      @val_buf : Columnar::AlignedBuffer?
+      @val_buf : Arrow::AlignedBuffer?
       @val_cap_bits : Int32
-      @validity : Columnar::ValidityBitmapBuilder
-      @pool : Columnar::MemoryPool
+      @validity : Arrow::ValidityBitmapBuilder
+      @pool : Arrow::MemoryPool
       @length = 0
 
-      def initialize(capacity : Int32, @pool : Columnar::MemoryPool)
+      def initialize(capacity : Int32, @pool : Arrow::MemoryPool)
         init_bits = Math.max(capacity, 64)
-        words = Columnar::ValidityBitmap.words_for_bits(init_bits)
-        @val_buf = Columnar::AlignedBuffer.allocate(words.to_i64 * 8_i64, pool: @pool, zero: true)
+        words = Arrow::ValidityBitmap.words_for_bits(init_bits)
+        @val_buf = Arrow::AlignedBuffer.allocate(words.to_i64 * 8_i64, pool: @pool, zero: true)
         @val_cap_bits = words * 64
-        @validity = Columnar::ValidityBitmapBuilder.new(capacity, pool: @pool)
+        @validity = Arrow::ValidityBitmapBuilder.new(capacity, pool: @pool)
       end
 
       @[AlwaysInline]
@@ -387,14 +387,14 @@ module Querious
         @length += 1
       end
 
-      def finish : Columnar::BooleanArray
+      def finish : Arrow::BooleanArray
         buf = @val_buf.not_nil!
         len = @length
         @val_buf = nil
         @length = 0
         @val_cap_bits = 0
         valid_bm = @validity.finish
-        Columnar::BooleanArray.new(Columnar::ValidityBitmap.new(buf, 0, len), valid_bm, len)
+        Arrow::BooleanArray.new(Arrow::ValidityBitmap.new(buf, 0, len), valid_bm, len)
       end
 
       def release : Nil
@@ -408,10 +408,10 @@ module Querious
       private def ensure_val_capacity(needed_bits : Int32) : Nil
         return if needed_bits <= @val_cap_bits
         new_bits = Math.max(needed_bits, @val_cap_bits * 2)
-        words = Columnar::ValidityBitmap.words_for_bits(new_bits)
-        new_buf = Columnar::AlignedBuffer.allocate(words.to_i64 * 8_i64, pool: @pool, zero: true)
+        words = Arrow::ValidityBitmap.words_for_bits(new_bits)
+        new_buf = Arrow::AlignedBuffer.allocate(words.to_i64 * 8_i64, pool: @pool, zero: true)
         if old = @val_buf
-          old_bytes = Columnar::ValidityBitmap.words_for_bits(@length) * 8
+          old_bytes = Arrow::ValidityBitmap.words_for_bits(@length) * 8
           new_buf.data_ptr.copy_from(old.data_ptr, old_bytes) if old_bytes > 0
           old.release
         end
@@ -596,7 +596,7 @@ module Querious
         store : IOStore::ObjectStore,
         path : String,
         options : CsvOptions,
-      ) : Columnar::Schema
+      ) : Arrow::Schema
         headers = [] of String
         sample_rows = [] of Array({String, Bool})
         comment_byte = options.comment_char.try(&.ord.to_u8)
@@ -615,7 +615,7 @@ module Querious
             first_rec = rec
             break
           end
-          return Columnar::Schema.new([] of Columnar::Field) unless first_rec
+          return Arrow::Schema.new([] of Arrow::Field) unless first_rec
 
           first_cells = parse_record(first_rec, options.delimiter, options.quote_char, options.escape_char)
           if options.has_header?
@@ -638,18 +638,18 @@ module Querious
           end
         end
 
-        fields = Array(Columnar::Field).new(headers.size) do |col_idx|
+        fields = Array(Arrow::Field).new(headers.size) do |col_idx|
           dt = infer_column_type_v2(sample_rows, col_idx, null_vals)
-          Columnar::Field.new(headers[col_idx], dt, nullable: true)
+          Arrow::Field.new(headers[col_idx], dt, nullable: true)
         end
-        Columnar::Schema.new(fields)
+        Arrow::Schema.new(fields)
       end
 
       private def infer_column_type_v2(
         rows : Array(Array({String, Bool})),
         col_idx : Int32,
         null_vals : Array(String),
-      ) : Columnar::DataType
+      ) : Arrow::DataType
         saw_value = false
         all_bool = true
         all_int = true
@@ -663,7 +663,7 @@ module Querious
           end
           if was_quoted && raw_cell.empty?
             # Quoted empty string is explicitly a string value
-            return Columnar::DataType.utf8_view
+            return Arrow::DataType.utf8_view
           end
           cell = raw_cell.strip
           next if cell.empty?
@@ -675,11 +675,11 @@ module Querious
           all_float = false unless cell.to_f64?
         end
 
-        return Columnar::DataType.utf8_view unless saw_value
-        return Columnar::DataType.boolean if all_bool
-        return Columnar::DataType.int64 if all_int
-        return Columnar::DataType.float64 if all_float
-        Columnar::DataType.utf8_view
+        return Arrow::DataType.utf8_view unless saw_value
+        return Arrow::DataType.boolean if all_bool
+        return Arrow::DataType.int64 if all_int
+        return Arrow::DataType.float64 if all_float
+        Arrow::DataType.utf8_view
       end
     end
 
@@ -688,7 +688,7 @@ module Querious
     # configurable quote/escape/comment/null_values/skip_rows/malformed_mode,
     # transparent Gzip/Zstd decompression, and full numeric/temporal type coverage.
     class FastCsvBatchStream < RecordBatchStream
-      getter schema : Columnar::Schema
+      getter schema : Arrow::Schema
       getter skipped_rows : Int64 = 0_i64
 
       private enum ColKind : UInt8
@@ -720,7 +720,7 @@ module Querious
 
       @col_map : Array(Int32) # src_col -> out_idx (-1 if not projected)
       @col_kinds : Array(ColKind)
-      @col_types : Array(Columnar::DataType)
+      @col_types : Array(Arrow::DataType)
       @num_out_cols : Int32
       @max_src_col : Int32
       @delim : UInt8
@@ -731,7 +731,7 @@ module Querious
       @malformed_mode : CsvMalformedMode
       @batch_size : Int32
       @fetch : Int64?
-      @pool : Columnar::MemoryPool
+      @pool : Arrow::MemoryPool
       @cancel : CancellationToken
       @emitted : Int64 = 0_i64
       @wm_sent : Bool = false
@@ -741,12 +741,12 @@ module Querious
       def initialize(
         store : IOStore::ObjectStore,
         path : String,
-        full_schema : Columnar::Schema,
-        @schema : Columnar::Schema,
+        full_schema : Arrow::Schema,
+        @schema : Arrow::Schema,
         options : CsvOptions,
         projection : Array(Int32)?,
         @fetch : Int64?,
-        @pool : Columnar::MemoryPool,
+        @pool : Arrow::MemoryPool,
         @cancel : CancellationToken,
       )
         @delim = options.delimiter.ord.to_u8
@@ -766,7 +766,7 @@ module Querious
         @col_map = Array(Int32).new(max_src + 1, -1)
         col_indices.each_with_index { |src_col, out_idx| @col_map[src_col] = out_idx }
 
-        @col_types = Array(Columnar::DataType).new(@num_out_cols) { |i| @schema[i].data_type }
+        @col_types = Array(Arrow::DataType).new(@num_out_cols) { |i| @schema[i].data_type }
         @col_kinds = Array(ColKind).new(@num_out_cols) do |i|
           dt = @col_types[i]
           case dt.kind
@@ -1128,18 +1128,18 @@ module Querious
         false
       end
 
-      private alias AnyBuilder = Columnar::PrimitiveArrayBuilder(Int8) |
-                                 Columnar::PrimitiveArrayBuilder(Int16) |
-                                 Columnar::PrimitiveArrayBuilder(Int32) |
-                                 Columnar::PrimitiveArrayBuilder(Int64) |
-                                 Columnar::PrimitiveArrayBuilder(UInt8) |
-                                 Columnar::PrimitiveArrayBuilder(UInt16) |
-                                 Columnar::PrimitiveArrayBuilder(UInt32) |
-                                 Columnar::PrimitiveArrayBuilder(UInt64) |
-                                 Columnar::PrimitiveArrayBuilder(Float32) |
-                                 Columnar::PrimitiveArrayBuilder(Float64) |
+      private alias AnyBuilder = Arrow::PrimitiveArrayBuilder(Int8) |
+                                 Arrow::PrimitiveArrayBuilder(Int16) |
+                                 Arrow::PrimitiveArrayBuilder(Int32) |
+                                 Arrow::PrimitiveArrayBuilder(Int64) |
+                                 Arrow::PrimitiveArrayBuilder(UInt8) |
+                                 Arrow::PrimitiveArrayBuilder(UInt16) |
+                                 Arrow::PrimitiveArrayBuilder(UInt32) |
+                                 Arrow::PrimitiveArrayBuilder(UInt64) |
+                                 Arrow::PrimitiveArrayBuilder(Float32) |
+                                 Arrow::PrimitiveArrayBuilder(Float64) |
                                  Connectors::FastBooleanArrayBuilder |
-                                 Columnar::Utf8ViewArrayBuilder
+                                 Arrow::Utf8ViewArrayBuilder
 
       # Staged row slot for atomic row validation in `CsvMalformedMode::Skip` mode.
       private struct StagedField
@@ -1150,7 +1150,7 @@ module Querious
         property owned : Bytes = Bytes.empty
       end
 
-      private def read_next_batch(max_rows : Int32) : Columnar::RecordBatch?
+      private def read_next_batch(max_rows : Int32) : Arrow::RecordBatch?
         init_cap = Math.min(max_rows, 8_192)
         builders = Array(AnyBuilder).new(@num_out_cols)
         begin
@@ -1158,29 +1158,29 @@ module Querious
             dt = @col_types[i]
             case @col_kinds[i]
             when .int8?
-              builders << Columnar::PrimitiveArrayBuilder(Int8).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Int8).new(init_cap, pool: @pool, data_type: dt)
             when .int16?
-              builders << Columnar::PrimitiveArrayBuilder(Int16).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Int16).new(init_cap, pool: @pool, data_type: dt)
             when .int32?, .date32?
-              builders << Columnar::PrimitiveArrayBuilder(Int32).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Int32).new(init_cap, pool: @pool, data_type: dt)
             when .int64?, .timestamp?, .duration?
-              builders << Columnar::PrimitiveArrayBuilder(Int64).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Int64).new(init_cap, pool: @pool, data_type: dt)
             when .uint8?
-              builders << Columnar::PrimitiveArrayBuilder(UInt8).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(UInt8).new(init_cap, pool: @pool, data_type: dt)
             when .uint16?
-              builders << Columnar::PrimitiveArrayBuilder(UInt16).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(UInt16).new(init_cap, pool: @pool, data_type: dt)
             when .uint32?
-              builders << Columnar::PrimitiveArrayBuilder(UInt32).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(UInt32).new(init_cap, pool: @pool, data_type: dt)
             when .uint64?
-              builders << Columnar::PrimitiveArrayBuilder(UInt64).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(UInt64).new(init_cap, pool: @pool, data_type: dt)
             when .float32?
-              builders << Columnar::PrimitiveArrayBuilder(Float32).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Float32).new(init_cap, pool: @pool, data_type: dt)
             when .float64?
-              builders << Columnar::PrimitiveArrayBuilder(Float64).new(init_cap, pool: @pool, data_type: dt)
+              builders << Arrow::PrimitiveArrayBuilder(Float64).new(init_cap, pool: @pool, data_type: dt)
             when .boolean?
               builders << Connectors::FastBooleanArrayBuilder.new(init_cap, @pool)
             when .utf8_view?
-              builders << Columnar::Utf8ViewArrayBuilder.new(init_cap, pool: @pool)
+              builders << Arrow::Utf8ViewArrayBuilder.new(init_cap, pool: @pool)
             end
           end
 
@@ -1318,12 +1318,12 @@ module Querious
             return nil
           end
 
-          cols = Array(Columnar::ColumnArray).new(num_out)
+          cols = Array(Arrow::ColumnArray).new(num_out)
           begin
             builders.each do |b|
               cols << b.finish
             end
-            Columnar::RecordBatch.new(@schema, cols, row_count, nil)
+            Arrow::RecordBatch.new(@schema, cols, row_count, nil)
           rescue ex
             cols.each(&.release)
             raise ex
@@ -1344,7 +1344,7 @@ module Querious
         max_src : Int32,
         num_out : Int32,
         col_kinds : Array(ColKind),
-        col_types : Array(Columnar::DataType),
+        col_types : Array(Arrow::DataType),
         staged : Array(StagedField),
         row_valid : Array(Bool),
         row_i64 : Array(Int64),
@@ -1514,22 +1514,22 @@ module Querious
             next
           end
           case col_kinds[oi]
-          when .int8?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int8)).append(row_i64[oi].to_i8)
-          when .int16? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int16)).append(row_i64[oi].to_i16)
+          when .int8?  then b.unsafe_as(Arrow::PrimitiveArrayBuilder(Int8)).append(row_i64[oi].to_i8)
+          when .int16? then b.unsafe_as(Arrow::PrimitiveArrayBuilder(Int16)).append(row_i64[oi].to_i16)
           when .int32?, .date32?
-            b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32)).append(row_i64[oi].to_i32)
+            b.unsafe_as(Arrow::PrimitiveArrayBuilder(Int32)).append(row_i64[oi].to_i32)
           when .int64?, .timestamp?, .duration?
-            b.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64)).append(row_i64[oi])
-          when .uint8?   then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt8)).append(row_u64[oi].to_u8)
-          when .uint16?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt16)).append(row_u64[oi].to_u16)
-          when .uint32?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt32)).append(row_u64[oi].to_u32)
-          when .uint64?  then b.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt64)).append(row_u64[oi])
-          when .float32? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float32)).append(row_f64[oi].to_f32)
-          when .float64? then b.unsafe_as(Columnar::PrimitiveArrayBuilder(Float64)).append(row_f64[oi])
+            b.unsafe_as(Arrow::PrimitiveArrayBuilder(Int64)).append(row_i64[oi])
+          when .uint8?   then b.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt8)).append(row_u64[oi].to_u8)
+          when .uint16?  then b.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt16)).append(row_u64[oi].to_u16)
+          when .uint32?  then b.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt32)).append(row_u64[oi].to_u32)
+          when .uint64?  then b.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt64)).append(row_u64[oi])
+          when .float32? then b.unsafe_as(Arrow::PrimitiveArrayBuilder(Float32)).append(row_f64[oi].to_f32)
+          when .float64? then b.unsafe_as(Arrow::PrimitiveArrayBuilder(Float64)).append(row_f64[oi])
           when .boolean? then b.unsafe_as(Connectors::FastBooleanArrayBuilder).append(row_bool[oi])
           when .utf8_view?
             sf = staged[oi]
-            b.unsafe_as(Columnar::Utf8ViewArrayBuilder).append_bytes(Slice.new(sf.ptr, sf.len))
+            b.unsafe_as(Arrow::Utf8ViewArrayBuilder).append_bytes(Slice.new(sf.ptr, sf.len))
           end
         end
         true
@@ -1538,18 +1538,18 @@ module Querious
       @[AlwaysInline]
       private def append_null(builder : AnyBuilder) : Nil
         case builder
-        when Columnar::PrimitiveArrayBuilder(Int8)    then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(Int16)   then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(Int32)   then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(Int64)   then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(UInt8)   then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(UInt16)  then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(UInt32)  then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(UInt64)  then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(Float32) then builder.append_null
-        when Columnar::PrimitiveArrayBuilder(Float64) then builder.append_null
-        when Connectors::FastBooleanArrayBuilder      then builder.append_null
-        when Columnar::Utf8ViewArrayBuilder           then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Int8)    then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Int16)   then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Int32)   then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Int64)   then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(UInt8)   then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(UInt16)  then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(UInt32)  then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(UInt64)  then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Float32) then builder.append_null
+        when Arrow::PrimitiveArrayBuilder(Float64) then builder.append_null
+        when Connectors::FastBooleanArrayBuilder   then builder.append_null
+        when Arrow::Utf8ViewArrayBuilder           then builder.append_null
         end
       end
 
@@ -1557,57 +1557,57 @@ module Querious
       private def append_field(
         builder : AnyBuilder,
         kind : ColKind,
-        dt : Columnar::DataType,
+        dt : Arrow::DataType,
         ptr : Pointer(UInt8),
         len : Int32,
         was_quoted : Bool,
       ) : Nil
         case kind
         when .utf8_view?
-          b = builder.unsafe_as(Columnar::Utf8ViewArrayBuilder)
+          b = builder.unsafe_as(Arrow::Utf8ViewArrayBuilder)
           if !was_quoted && (len == 0 || matches_null_value?(ptr, len))
             b.append_null
           else
             b.append_bytes(Slice.new(ptr, len))
           end
         when .int8?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int8))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int8))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_i64(s, l).to_i8)
         when .int16?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int16))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int16))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_i64(s, l).to_i16)
         when .int32?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int32))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_i64(s, l).to_i32)
         when .int64?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int64))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_i64(s, l))
         when .uint8?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt8))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt8))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_u64(s, l).to_u8)
         when .uint16?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt16))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt16))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_u64(s, l).to_u16)
         when .uint32?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt32))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt32))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_u64(s, l).to_u32)
         when .uint64?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(UInt64))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(UInt64))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_u64(s, l))
         when .float32?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Float32))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Float32))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_f64(s, l).to_f32)
         when .float64?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Float64))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Float64))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_f64(s, l))
         when .boolean?
@@ -1623,15 +1623,15 @@ module Querious
             b.append(parsed)
           end
         when .date32?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int32))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int32))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_date32(s, l))
         when .timestamp?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int64))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_timestamp(s, l, dt))
         when .duration?
-          b = builder.unsafe_as(Columnar::PrimitiveArrayBuilder(Int64))
+          b = builder.unsafe_as(Arrow::PrimitiveArrayBuilder(Int64))
           s, l = trim_ascii(ptr, len)
           (l == 0 || (!was_quoted && matches_null_value?(s, l))) ? b.append_null : b.append(Connectors::FastParse.parse_duration(s, l, dt))
         end
@@ -1733,41 +1733,41 @@ module Querious
         written_rows
       end
 
-      private def write_row_v2(io : IO, batch : Columnar::RecordBatch, r : Int32, delim : Char, quote : Char) : Nil
+      private def write_row_v2(io : IO, batch : Arrow::RecordBatch, r : Int32, delim : Char, quote : Char) : Nil
         fields = batch.schema.fields
         batch.columns.each_with_index do |raw_col, c_idx|
           io << delim if c_idx > 0
           col = raw_col
           eff_r = r
-          while col.is_a?(Columnar::ConstantArray)
+          while col.is_a?(Arrow::ConstantArray)
             col = col.value
             eff_r = 0
           end
           next if col.null?(eff_r)
           dt = fields[c_idx].data_type
           case col
-          when Columnar::Int8Array  then io << col.raw_value(eff_r)
-          when Columnar::Int16Array then io << col.raw_value(eff_r)
-          when Columnar::Int32Array
+          when Arrow::Int8Array  then io << col.raw_value(eff_r)
+          when Arrow::Int16Array then io << col.raw_value(eff_r)
+          when Arrow::Int32Array
             if dt.kind.date32?
               Connectors::FastParse.format_date32(col.raw_value(eff_r), io)
             else
               io << col.raw_value(eff_r)
             end
-          when Columnar::Int64Array
+          when Arrow::Int64Array
             if dt.kind.timestamp?
               Connectors::FastParse.format_timestamp(col.raw_value(eff_r), dt, io)
             else
               io << col.raw_value(eff_r)
             end
-          when Columnar::UInt8Array   then io << col.raw_value(eff_r)
-          when Columnar::UInt16Array  then io << col.raw_value(eff_r)
-          when Columnar::UInt32Array  then io << col.raw_value(eff_r)
-          when Columnar::UInt64Array  then io << col.raw_value(eff_r)
-          when Columnar::Float64Array then io << col.raw_value(eff_r)
-          when Columnar::Float32Array then io << col.raw_value(eff_r)
-          when Columnar::BooleanArray then io << col.raw_value(eff_r)
-          when Columnar::Utf8ViewArray
+          when Arrow::UInt8Array   then io << col.raw_value(eff_r)
+          when Arrow::UInt16Array  then io << col.raw_value(eff_r)
+          when Arrow::UInt32Array  then io << col.raw_value(eff_r)
+          when Arrow::UInt64Array  then io << col.raw_value(eff_r)
+          when Arrow::Float64Array then io << col.raw_value(eff_r)
+          when Arrow::Float32Array then io << col.raw_value(eff_r)
+          when Arrow::BooleanArray then io << col.raw_value(eff_r)
+          when Arrow::Utf8ViewArray
             text = String.new(col.raw_bytes(eff_r))
             if text.empty?
               # Emit quoted empty string `""` to distinguish non-null "" from NULL
