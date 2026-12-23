@@ -48,7 +48,6 @@ module Querious
       fun create_dstream = ZSTD_createDStream : DStream
       fun init_dstream = ZSTD_initDStream(zds : DStream) : LibC::SizeT
       fun free_dstream = ZSTD_freeDStream(zds : DStream) : LibC::SizeT
-      fun decompress_stream = ZSTD_decompressStream(zds : DStream, output : Void*, input : Void*) : LibC::SizeT
       fun dstream_in_size = ZSTD_DStreamInSize : LibC::SizeT
 
       fun create_cstream = ZSTD_createCStream : CStream
@@ -89,7 +88,7 @@ module Querious
         check_open
         return 0 if slice.empty? || @eof
 
-        out_buf = LibConnectorZstd::OutBuffer.new(
+        out_buf = ::LibZstd::OutBuffer.new(
           dst: slice.to_unsafe.as(Void*),
           size: LibC::SizeT.new(slice.size),
           pos: LibC::SizeT.new(0),
@@ -106,13 +105,13 @@ module Querious
             @in_len = n
           end
 
-          in_buf = LibConnectorZstd::InBuffer.new(
+          in_buf = ::LibZstd::InBuffer.new(
             src: @in_buf.to_unsafe.as(Void*),
             size: LibC::SizeT.new(@in_len),
             pos: LibC::SizeT.new(@in_pos),
           )
 
-          rc = LibConnectorZstd.decompress_stream(@dstream, pointerof(out_buf).as(Void*), pointerof(in_buf).as(Void*))
+          rc = ::LibZstd.decompress_stream(@dstream, pointerof(out_buf), pointerof(in_buf))
           if LibConnectorZstd.is_error(rc) != 0
             raise Error.new("Zstd stream decompression failed: #{String.new(LibConnectorZstd.get_error_name(rc))}")
           end
