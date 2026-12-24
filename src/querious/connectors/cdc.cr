@@ -17,6 +17,18 @@ module Querious
     # - `"u"` (update) -> `before` with `ChangelogOp::UpdateBefore` (`-2`) (when present),
     #   followed by `after` with `ChangelogOp::UpdateAfter` (`+2`)
     # - `"d"` (delete) -> `before` with `ChangelogOp::Delete` (`-1`)
+    #
+    # ```
+    # schema = Arrow::Schema.new([
+    #   Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+    #   Arrow::Field.new("name", Arrow::DataType.utf8_view, nullable: false),
+    # ])
+    # batch = Querious::Connectors::DebeziumCdcDecoder.decode_event(
+    #   %({"op":"c","after":{"id":1,"name":"alice"}}),
+    #   schema,
+    # )
+    # batch.release
+    # ```
     module DebeziumCdcDecoder
       extend self
 

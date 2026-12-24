@@ -7,6 +7,25 @@ require "./querious/connectors/cdc"
 require "./querious/connectors/stream_transports"
 
 module Querious
+  # Streaming connectors, multi-file partitioned `ListingTable`, fast byte-slice
+  # CSV/NDJSON parsers, Debezium CDC decoders, and HTTP SSE/WebSocket sources
+  # for Querious.
+  #
+  # ```
+  # require "querious-connectors"
+  #
+  # session = Querious::Session.new
+  # store = Querious::IOStore::InMemoryObjectStore.new
+  # store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
+  # session.register_object_store("mem://", store)
+  #
+  # session.register_ndjson("events", "mem://events.ndjson")
+  # batches = session.collect(session.sql("SELECT COUNT(*) FROM events"))
+  # batches.each(&.release)
+  # ```
+  module Connectors
+  end
+
   class Session
     # Registers an NDJSON / JSONL / JSON-array table at `uri` (supports schema inference,
     # transparent Gzip/Zstd decompression, multiline JSON, malformed-row handling, and

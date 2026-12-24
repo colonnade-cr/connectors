@@ -166,6 +166,18 @@ module Querious
     # - Transparent Gzip/Zstd decompression
     # - CSV (`IOFormat::CsvOptions`) and NDJSON (`multiline`, `on_error`, `max_errors`) formats
     # - Multi-partition parallel scanning via `with_target_partitions`
+    #
+    # ```
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("logs/region=us/part-0.ndjson", %({"status":200}\n).to_slice)
+    # store.put("logs/region=eu/part-0.ndjson", %({"status":500}\n).to_slice)
+    #
+    # session = Querious::Session.new
+    # session.register_object_store("mem://", store)
+    # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
+    # batches = session.collect(session.sql("SELECT status, region FROM logs WHERE region = 'us'"))
+    # batches.each(&.release)
+    # ```
     class ListingTable
       include TableProvider
 

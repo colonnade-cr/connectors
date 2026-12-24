@@ -156,6 +156,13 @@ module Querious
 
     # Unbounded streaming `TableProvider` consuming an HTTP Server-Sent Events
     # (`text/event-stream`) endpoint using Crystal stdlib `HTTP::Client`.
+    #
+    # ```
+    # schema = Arrow::Schema.new([Arrow::Field.new("msg", Arrow::DataType.utf8_view, nullable: false)])
+    # table = Querious::Connectors::SseSourceTable.new("http://127.0.0.1:8080/events", schema)
+    # session = Querious::Session.new
+    # session.register_table("sse_events", table)
+    # ```
     class SseSourceTable
       include TableProvider
 

@@ -7,6 +7,13 @@ module Querious
   module Connectors
     # Streaming NDJSON (Newline-Delimited JSON) codec for converting between
     # JSON text lines and off-GC `Arrow::RecordBatch`es.
+    #
+    # ```
+    # lines = [%({"id":1,"score":9.5}), %({"id":2,"score":8.0})]
+    # schema = Querious::Connectors::NdjsonCodec.infer_schema(lines)
+    # batch = Querious::Connectors::NdjsonCodec.parse_lines(lines, schema)
+    # batch.release
+    # ```
     module NdjsonCodec
       extend self
 

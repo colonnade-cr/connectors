@@ -28,6 +28,7 @@ module Querious
   module Connectors
     alias FileCompression = IOFormat::FileCompression
 
+    # :nodoc:
     @[Link("zstd", pkg_config: "libzstd")]
     lib LibConnectorZstd
       alias DStream = Void*
