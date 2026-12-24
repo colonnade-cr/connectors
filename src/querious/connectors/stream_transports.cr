@@ -17,9 +17,19 @@ module Querious
     end
 
     # Shared payload decoder used by SSE, WebSocket, and NATS streaming sources.
+    #
+    # ```
+    # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
+    # batch = Querious::Connectors::PayloadDecoder.decode(
+    #   %({"id":1}), schema, Querious::Connectors::PayloadFormat::Json
+    # )
+    # batch.release
+    # ```
     module PayloadDecoder
       extend self
 
+      # Decodes a raw text `payload` into an `Arrow::RecordBatch` matching `schema`
+      # using the specified `PayloadFormat` (`Json` or `DebeziumCdc`).
       def decode(
         payload : String,
         schema : Arrow::Schema,
@@ -87,11 +97,16 @@ module Querious
 
     # Parsed Server-Sent Event frame from a `text/event-stream` response.
     struct SseEvent
+      # Optional SSE `event:` type name.
       getter event : String?
+      # Concatenated SSE `data:` payload lines.
       getter data : String
+      # Optional SSE `id:` identifier used for `Last-Event-ID` reconnection.
       getter id : String?
+      # Optional server-advised reconnection delay in milliseconds (`retry:`).
       getter retry_ms : Int64?
 
+      # Creates a parsed `SseEvent` frame.
       def initialize(@data : String, @event : String? = nil, @id : String? = nil, @retry_ms : Int64? = nil)
       end
     end
@@ -99,9 +114,18 @@ module Querious
     # Incremental W3C `text/event-stream` parser.
     # Handles multi-line `data:` fields, `event:` / `id:` / `retry:` metadata,
     # `:comment` heartbeats, CRLF/LF line endings, and clean EOF flush.
+    #
+    # ```
+    # io = IO::Memory.new("event: tick\nid: 1\ndata: {\"price\":42}\n\n")
+    # Querious::Connectors::SseParser.each_event(io) do |evt|
+    #   puts "#{evt.event}: #{evt.data}"
+    # end
+    # ```
     module SseParser
       extend self
 
+      # Reads `text/event-stream` frames incrementally from `io` and yields each
+      # complete `SseEvent` to the block.
       def each_event(io : IO, & : SseEvent ->) : Nil
         event_type : String? = nil
         event_id : String? = nil
@@ -166,15 +190,24 @@ module Querious
     class SseSourceTable
       include TableProvider
 
+      # HTTP/HTTPS URL of the Server-Sent Events endpoint.
       getter url : String
+      # Schema of decoded event payloads.
       getter schema : Arrow::Schema
+      # Wire payload decoding format (`PayloadFormat::Json` or `PayloadFormat::DebeziumCdc`).
       getter format : PayloadFormat
+      # Additional HTTP request headers sent when connecting to `url`.
       getter headers : HTTP::Headers
+      # Optional SSE `event:` type filter; when set, non-matching events are ignored.
       getter event_filter : String?
+      # Whether to automatically reconnect on stream EOF or transient transport errors.
       getter? reconnect : Bool
+      # Maximum number of automatic reconnect attempts when `reconnect?` is `true`.
       getter max_reconnects : Int32
+      # Base delay before reconnecting (may be overridden by server `retry:` hints).
       getter reconnect_delay : Time::Span
 
+      # Creates an unbounded `SseSourceTable` consuming events from `@url`.
       def initialize(
         @url : String,
         @schema : Arrow::Schema,
@@ -187,10 +220,12 @@ module Querious
       )
       end
 
+      # Returns `Boundedness::Unbounded`.
       def boundedness : Boundedness
         Boundedness::Unbounded
       end
 
+      # Builds an `SseScanExec` physical scan plan applying optional `projection` and `fetch`.
       def scan(
         projection : Array(Int32)?,
         filters : Array(LogicalExpr),
@@ -213,18 +248,30 @@ module Querious
 
     # Physical scan operator for `SseSourceTable`.
     class SseScanExec < ExecutionPlan
+      # HTTP/HTTPS URL of the SSE endpoint.
       getter url : String
+      # Full unprojected schema of the SSE table.
       getter full_schema : Arrow::Schema
+      # Output schema after applying `projection` (if any).
       getter schema : Arrow::Schema
+      # Wire payload decoding format (`PayloadFormat::Json` or `PayloadFormat::DebeziumCdc`).
       getter format : PayloadFormat
+      # HTTP request headers sent on connection.
       getter headers : HTTP::Headers
+      # Optional SSE `event:` name filter.
       getter event_filter : String?
+      # Optional zero-based column indices projected from `full_schema`.
       getter projection : Array(Int32)?
+      # Optional maximum number of rows to emit before closing the SSE stream.
       getter fetch : Int64?
+      # Whether automatic reconnection is enabled.
       getter? reconnect : Bool
+      # Maximum automatic reconnect attempts.
       getter max_reconnects : Int32
+      # Initial delay between reconnect attempts.
       getter reconnect_delay : Time::Span
 
+      # Creates an `SseScanExec` physical scan plan for `@url`.
       def initialize(
         @url : String,
         @full_schema : Arrow::Schema,
@@ -244,14 +291,17 @@ module Querious
                   end
       end
 
+      # Returns `Boundedness::Bounded` when `fetch` is set, otherwise `Boundedness::Unbounded`.
       def boundedness : Boundedness
         @fetch ? Boundedness::Bounded : Boundedness::Unbounded
       end
 
+      # Returns an empty array because `SseScanExec` is a leaf scan operator.
       def children : Array(ExecutionPlan)
         [] of ExecutionPlan
       end
 
+      # Executes partition `0` and returns a streaming `RecordBatchStream` backed by an HTTP SSE reader fiber.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("SseScanExec only has 1 partition, got #{partition}") unless partition == 0
         SseStream.new(
@@ -268,6 +318,7 @@ module Querious
         )
       end
 
+      # Writes a human-readable EXPLAIN summary of this SSE scan operator to `io`.
       def describe(io : IO, indent : Int32 = 0) : Nil
         parts = ["SseScanExec: #{@url.inspect} format=#{@format}"]
         if proj = @projection
@@ -516,14 +567,26 @@ module Querious
 
     # Unbounded streaming `TableProvider` consuming a WebSocket (`ws://` / `wss://`)
     # endpoint using Crystal stdlib `HTTP::WebSocket`.
+    #
+    # ```
+    # schema = Arrow::Schema.new([Arrow::Field.new("price", Arrow::DataType.float64, nullable: false)])
+    # table = Querious::Connectors::WebSocketSourceTable.new("ws://127.0.0.1:8080/ticks", schema)
+    # session = Querious::Session.new
+    # session.register_table("ticks", table)
+    # ```
     class WebSocketSourceTable
       include TableProvider
 
+      # WebSocket URL (`ws://` or `wss://`) to connect to.
       getter url : String
+      # Schema of decoded WebSocket message payloads.
       getter schema : Arrow::Schema
+      # Wire payload decoding format (`PayloadFormat::Json` or `PayloadFormat::DebeziumCdc`).
       getter format : PayloadFormat
+      # Additional HTTP headers sent during the WebSocket upgrade handshake.
       getter headers : HTTP::Headers
 
+      # Creates an unbounded `WebSocketSourceTable` consuming frames from `@url`.
       def initialize(
         @url : String,
         @schema : Arrow::Schema,
@@ -532,10 +595,12 @@ module Querious
       )
       end
 
+      # Returns `Boundedness::Unbounded`.
       def boundedness : Boundedness
         Boundedness::Unbounded
       end
 
+      # Builds a `WebSocketScanExec` physical scan plan applying optional `projection` and `fetch`.
       def scan(
         projection : Array(Int32)?,
         filters : Array(LogicalExpr),
@@ -547,14 +612,22 @@ module Querious
 
     # Physical scan operator for `WebSocketSourceTable`.
     class WebSocketScanExec < ExecutionPlan
+      # WebSocket URL (`ws://` or `wss://`) to connect to.
       getter url : String
+      # Full unprojected schema of the WebSocket table.
       getter full_schema : Arrow::Schema
+      # Output schema after applying `projection` (if any).
       getter schema : Arrow::Schema
+      # Wire payload decoding format (`PayloadFormat::Json` or `PayloadFormat::DebeziumCdc`).
       getter format : PayloadFormat
+      # HTTP handshake headers sent when opening the WebSocket.
       getter headers : HTTP::Headers
+      # Optional zero-based column indices projected from `full_schema`.
       getter projection : Array(Int32)?
+      # Optional maximum number of rows to emit before closing the WebSocket stream.
       getter fetch : Int64?
 
+      # Creates a `WebSocketScanExec` physical scan plan for `@url`.
       def initialize(
         @url : String,
         @full_schema : Arrow::Schema,
@@ -570,19 +643,23 @@ module Querious
                   end
       end
 
+      # Returns `Boundedness::Bounded` when `fetch` is set, otherwise `Boundedness::Unbounded`.
       def boundedness : Boundedness
         @fetch ? Boundedness::Bounded : Boundedness::Unbounded
       end
 
+      # Returns an empty array because `WebSocketScanExec` is a leaf scan operator.
       def children : Array(ExecutionPlan)
         [] of ExecutionPlan
       end
 
+      # Executes partition `0` and returns a streaming `RecordBatchStream` backed by a WebSocket reader fiber.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("WebSocketScanExec only has 1 partition, got #{partition}") unless partition == 0
         WebSocketStream.new(@url, @schema, @format, @headers, @fetch, context)
       end
 
+      # Writes a human-readable EXPLAIN summary of this WebSocket scan operator to `io`.
       def describe(io : IO, indent : Int32 = 0) : Nil
         parts = ["WebSocketScanExec: #{@url.inspect} format=#{@format}"]
         if proj = @projection

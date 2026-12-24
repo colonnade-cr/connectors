@@ -134,14 +134,31 @@ module Querious
     # Emits changelog `RecordBatch`es carrying `ops : Int8Array` so SQL
     # `EMIT CHANGES` queries and `Querious::MaterializedView` react directly to
     # external database inserts, updates, and deletes.
+    #
+    # ```
+    # schema = Arrow::Schema.new([
+    #   Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
+    #   Arrow::Field.new("name", Arrow::DataType.utf8_view, nullable: false),
+    # ])
+    # events = [%({"op":"c","after":{"id":1,"name":"alice"}})]
+    # table = Querious::Connectors::CdcStreamTable.new(schema, events)
+    # session = Querious::Session.new
+    # session.register_table("users_cdc", table)
+    # ```
     class CdcStreamTable
       include TableProvider
 
+      # Schema of the decoded row payloads.
       getter schema : Arrow::Schema
+      # Live CDC JSON event channel when operating in unbounded streaming mode, or `nil`.
       getter channel : Channel(String)?
+      # Pre-recorded CDC JSON events when operating in bounded replay mode, or `nil`.
       getter events : Array(String)?
+      # Maximum number of CDC events decoded per emitted `RecordBatch`.
       getter batch_size : Int32
 
+      # Creates an unbounded streaming `CdcStreamTable` consuming raw Debezium JSON
+      # strings from `@channel`.
       def initialize(
         @schema : Arrow::Schema,
         @channel : Channel(String),
@@ -151,6 +168,8 @@ module Querious
         @events = nil
       end
 
+      # Creates a bounded replay `CdcStreamTable` decoding raw Debezium JSON
+      # strings from `@events`.
       def initialize(
         @schema : Arrow::Schema,
         @events : Array(String),
@@ -160,10 +179,14 @@ module Querious
         @channel = nil
       end
 
+      # Returns `Boundedness::Unbounded` for channel-backed sources or
+      # `Boundedness::Bounded` for event-array replay sources.
       def boundedness : Boundedness
         @channel ? Boundedness::Unbounded : Boundedness::Bounded
       end
 
+      # Builds a `CdcScanExec` physical scan plan applying optional column
+      # `projection` and row `fetch` limits.
       def scan(
         projection : Array(Int32)?,
         filters : Array(LogicalExpr),
@@ -175,14 +198,22 @@ module Querious
 
     # Physical scan operator for `CdcStreamTable`.
     class CdcScanExec < ExecutionPlan
+      # Full unprojected schema of the underlying CDC source.
       getter full_schema : Arrow::Schema
+      # Output schema after applying `projection` (if any).
       getter schema : Arrow::Schema
+      # Live CDC JSON channel when scanning in streaming mode, or `nil`.
       getter channel : Channel(String)?
+      # Buffered CDC JSON events when scanning in bounded replay mode, or `nil`.
       getter events : Array(String)?
+      # Maximum number of CDC events decoded per emitted batch.
       getter batch_size : Int32
+      # Optional zero-based column indices projected from `full_schema`.
       getter projection : Array(Int32)?
+      # Optional maximum number of changelog rows to emit before stopping.
       getter fetch : Int64?
 
+      # Creates a `CdcScanExec` plan over either a live `@channel` or bounded `@events`.
       def initialize(
         @full_schema : Arrow::Schema,
         @channel : Channel(String)?,
@@ -198,6 +229,8 @@ module Querious
                   end
       end
 
+      # Returns `Boundedness::Unbounded` when reading an unlimited channel,
+      # otherwise `Boundedness::Bounded`.
       def boundedness : Boundedness
         if @channel && @fetch.nil?
           Boundedness::Unbounded
@@ -206,10 +239,13 @@ module Querious
         end
       end
 
+      # Returns an empty array because `CdcScanExec` is a leaf scan operator.
       def children : Array(ExecutionPlan)
         [] of ExecutionPlan
       end
 
+      # Executes partition `0` and returns a `RecordBatchStream` of decoded
+      # changelog batches. Raises `ArgumentError` for non-zero partitions.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("CdcScanExec only has 1 partition, got #{partition}") unless partition == 0
         if ch = @channel
@@ -219,6 +255,7 @@ module Querious
         end
       end
 
+      # Writes a human-readable EXPLAIN representation of this operator to `io`.
       def describe(io : IO, indent : Int32 = 0) : Nil
         mode = @channel ? "channel" : "replay"
         parts = ["CdcScanExec: mode=#{mode}"]

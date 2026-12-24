@@ -5,6 +5,11 @@ module Querious
   module Connectors
     # Shared zero-allocation ASCII numeric/boolean/temporal parsing & formatting helpers
     # used by both the fast byte-slice CSV scanner and the streaming NDJSON scanner.
+    #
+    # ```
+    # days = Querious::Connectors::FastParse.parse_date32_str("2025-01-15")
+    # Querious::Connectors::FastParse.format_date32(days) # => "2025-01-15"
+    # ```
     module FastParse
       extend self
 
@@ -47,6 +52,8 @@ module Querious
         String.new(ptr, len).to_i64
       end
 
+      # Fast zero-allocation `UInt64` parser from raw ASCII bytes.
+      # Falls back to `String#to_u64` for overflow/edge cases so error types remain identical.
       @[AlwaysInline]
       def parse_u64(ptr : Pointer(UInt8), len : Int32) : UInt64
         if len > 0 && len <= 19
@@ -142,6 +149,7 @@ module Querious
         nil
       end
 
+      # Returns `true` if byte `b` is an ASCII whitespace character (`' '`, `'\t'`, `'\r'`, or `'\n'`).
       @[AlwaysInline]
       def ascii_space?(b : UInt8) : Bool
         b == ' '.ord.to_u8 || b == '\t'.ord.to_u8 || b == '\r'.ord.to_u8 || b == '\n'.ord.to_u8
@@ -189,6 +197,7 @@ module Querious
         raise CastError.new("Invalid Date32 value #{s.inspect} (expected YYYY-MM-DD or integer days)")
       end
 
+      # Parses an ISO `YYYY-MM-DD` or integer-day `String` into `Date32` days since 1970-01-01.
       def parse_date32_str(s : String) : Int32
         slice = s.to_slice
         parse_date32(slice.to_unsafe, slice.size)
@@ -211,6 +220,7 @@ module Querious
         io << d
       end
 
+      # Formats `Date32` days since 1970-01-01 as an ISO `YYYY-MM-DD` `String`.
       def format_date32(days : Int32) : String
         String.build(10) { |io| format_date32(days, io) }
       end
@@ -222,6 +232,8 @@ module Querious
         parse_timestamp_str(s, dt)
       end
 
+      # Parses an ISO-8601 / RFC-3339 timestamp `String` (or integer epoch string) into `Int64`
+      # scaled to `dt.time_unit`.
       def parse_timestamp_str(s : String, dt : Arrow::DataType) : Int64
         if num = s.to_i64?
           return num
@@ -311,6 +323,7 @@ module Querious
         _ = t
       end
 
+      # Formats a `Timestamp` value (`Int64` in `dt.time_unit`) as an RFC-3339 / ISO-8601 UTC `String`.
       def format_timestamp(val : Int64, dt : Arrow::DataType) : String
         String.build(30) { |io| format_timestamp(val, dt, io) }
       end
@@ -354,7 +367,16 @@ module Querious
       end
     end
 
-    # Direct bit-packed columnar BooleanArray builder avoiding intermediate `Array(Bool?)`.
+    # Direct bit-packed columnar `Arrow::BooleanArray` builder avoiding intermediate `Array(Bool?)`.
+    #
+    # ```
+    # builder = Querious::Connectors::FastBooleanArrayBuilder.new(4, Arrow::MemoryPool.default)
+    # builder.append(true)
+    # builder.append_null
+    # builder.append(false)
+    # arr = builder.finish
+    # arr.release
+    # ```
     class FastBooleanArrayBuilder
       @val_buf : Arrow::AlignedBuffer?
       @val_cap_bits : Int32
@@ -362,6 +384,7 @@ module Querious
       @pool : Arrow::MemoryPool
       @length = 0
 
+      # Allocates a bit-packed boolean builder pre-sized for `capacity` entries from `@pool`.
       def initialize(capacity : Int32, @pool : Arrow::MemoryPool)
         init_bits = Math.max(capacity, 64)
         words = Arrow::ValidityBitmap.words_for_bits(init_bits)
@@ -370,6 +393,7 @@ module Querious
         @validity = Arrow::ValidityBitmapBuilder.new(capacity, pool: @pool)
       end
 
+      # Appends a non-null boolean `val` to the bit-packed value and validity buffers.
       @[AlwaysInline]
       def append(val : Bool) : Nil
         ensure_val_capacity(@length + 1)
@@ -380,6 +404,7 @@ module Querious
         @length += 1
       end
 
+      # Appends a NULL entry to the builder.
       @[AlwaysInline]
       def append_null : Nil
         ensure_val_capacity(@length + 1)
@@ -387,6 +412,7 @@ module Querious
         @length += 1
       end
 
+      # Finalizes the builder and transfers buffer ownership into a new `Arrow::BooleanArray`.
       def finish : Arrow::BooleanArray
         buf = @val_buf.not_nil!
         len = @length
@@ -397,6 +423,7 @@ module Querious
         Arrow::BooleanArray.new(Arrow::ValidityBitmap.new(buf, 0, len), valid_bm, len)
       end
 
+      # Releases all allocated off-GC buffers if `#finish` was not called.
       def release : Nil
         if buf = @val_buf
           @val_buf = nil
@@ -424,21 +451,42 @@ module Querious
   module IOFormat
     # Malformed CSV row handling mode.
     enum CsvMalformedMode : UInt8
+      # Raise an error immediately when a malformed CSV record or cast failure is encountered.
       Error = 0
-      Skip  = 1
+      # Atomically discard malformed CSV records and increment `FastCsvBatchStream#skipped_rows`.
+      Skip = 1
     end
 
     # Extend `CsvOptions` (defined in `querious-engine`) cleanly with RFC 4180,
     # null-value, comment, skip-rows, malformed-row, and transparent compression options.
+    #
+    # ```
+    # opts = Querious::IOFormat::CsvOptions.new(
+    #   delimiter: '\t',
+    #   comment_char: '#',
+    #   null_values: ["NA", "NULL"],
+    #   malformed_mode: Querious::IOFormat::CsvMalformedMode::Skip,
+    #   compression: Querious::IOFormat::FileCompression::Auto,
+    # )
+    # ```
     struct CsvOptions
+      # Character used to quote CSV fields (default `'"'`).
       getter quote_char : Char = '"'
+      # Optional escape character inside quoted fields (`nil` uses RFC 4180 doubled quotes).
       getter escape_char : Char? = nil
+      # Optional leading character marking full-line comments to ignore.
       getter comment_char : Char? = nil
+      # Unquoted string tokens treated as SQL `NULL` (e.g. `["NA", "\\N"]`).
       getter null_values : Array(String) = [] of String
+      # Number of leading physical lines to skip before reading header/data rows.
       getter skip_rows : Int32 = 0
+      # Policy for handling malformed records (`CsvMalformedMode::Error` or `CsvMalformedMode::Skip`).
       getter malformed_mode : CsvMalformedMode = CsvMalformedMode::Error
+      # File compression codec (`FileCompression::Auto`, `None`, `Gzip`, or `Zstd`).
       getter compression : FileCompression = FileCompression::Auto
 
+      # Creates a `CsvOptions` configuration with RFC 4180 quoting, null handling,
+      # comment/skip-row rules, malformed-row policy, and transparent compression.
       def initialize(
         @has_header : Bool = true,
         @delimiter : Char = ',',
@@ -518,6 +566,13 @@ module Querious
         String.new(s)
       end
 
+      # Parses a single logical CSV `record` string into `{value, was_quoted}` tuples,
+      # honoring custom `delimiter`, `quote_char`, and optional `escape_char`.
+      #
+      # ```
+      # cells = Querious::IOFormat::CsvLineParser.parse_record(%("hello, world","",42))
+      # # => [{"hello, world", true}, {"", true}, {"42", false}]
+      # ```
       def parse_record(
         record : String,
         delimiter : Char = ',',
@@ -592,6 +647,9 @@ module Querious
         fields
       end
 
+      # Infers an `Arrow::Schema` from up to `options.infer_rows` logical records of
+      # `path` in `store`, supporting transparent Gzip/Zstd decompression, `skip_rows`,
+      # `comment_char`, `null_values`, and RFC 4180 multiline quoted fields.
       def infer_schema(
         store : IOStore::ObjectStore,
         path : String,
@@ -687,8 +745,21 @@ module Querious
     # multiline quoted field support, quoted `""` vs unquoted NULL distinction,
     # configurable quote/escape/comment/null_values/skip_rows/malformed_mode,
     # transparent Gzip/Zstd decompression, and full numeric/temporal type coverage.
+    #
+    # ```
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("items.csv", "id,name\n1,apple\n2,pear\n".to_slice)
+    # opts = Querious::IOFormat::CsvOptions.new
+    # schema = Querious::IOFormat::CsvLineParser.infer_schema(store, "items.csv", opts)
+    # stream = Querious::IOFormat::FastCsvBatchStream.new(
+    #   store, "items.csv", schema, schema, opts, nil, nil,
+    #   Arrow::MemoryPool.default, Querious::CancellationToken.new
+    # )
+    # stream.close
+    # ```
     class FastCsvBatchStream < RecordBatchStream
       getter schema : Arrow::Schema
+      # Count of malformed rows skipped when `CsvOptions#malformed_mode` is `CsvMalformedMode::Skip`.
       getter skipped_rows : Int64 = 0_i64
 
       private enum ColKind : UInt8
@@ -738,6 +809,8 @@ module Querious
       @closed : Bool = false
       @unescape_buf = IO::Memory.new(256)
 
+      # Opens `path` from `store` and initializes a streaming byte-slice CSV reader
+      # producing batches matching `@schema` (projected from `full_schema` via `projection`).
       def initialize(
         store : IOStore::ObjectStore,
         path : String,
@@ -1654,6 +1727,8 @@ module Querious
     # Reopen `CsvScanExec` to use the zero-allocation streaming byte-slice CSV reader
     # whenever `querious-connectors` is loaded.
     class CsvScanExec
+      # Executes the CSV scan using `FastCsvBatchStream` for zero-allocation streaming,
+      # RFC 4180 multiline quoted fields, and transparent Gzip/Zstd decompression.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         FastCsvBatchStream.new(
           @store,
@@ -1671,7 +1746,14 @@ module Querious
 
     # Extend `CsvWriter` with transparent Gzip/Zstd compression, full numeric/temporal
     # type formatting, `ConstantArray` unwrap, and quoted empty string preservation.
+    #
+    # ```
+    # opts = Querious::IOFormat::CsvOptions.new(compression: Querious::IOFormat::FileCompression::Gzip)
+    # # Querious::IOFormat::CsvWriter.write_file(stream, store, "out.csv.gz", opts)
+    # ```
     module CsvWriter
+      # Consumes `stream` and writes CSV output to `io`, applying transparent
+      # compression resolved from `options.compression` and `path`. Returns total rows written.
       def write_stream(
         stream : RecordBatchStream,
         io : IO,
@@ -1683,6 +1765,9 @@ module Querious
         end
       end
 
+      # Consumes `stream` and writes CSV output directly to `path` in `store`,
+      # auto-detecting Gzip/Zstd compression from `path` when `options.compression` is `Auto`.
+      # Returns total rows written.
       def write_file(
         stream : RecordBatchStream,
         store : IOStore::ObjectStore,

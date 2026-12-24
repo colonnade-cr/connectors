@@ -244,11 +244,16 @@ module Querious
         buf.write_byte('"'.ord.to_u8)
       end
 
-      NULL_JSON_BYTES  = "null".to_slice
-      TRUE_JSON_BYTES  = "true".to_slice
+      # :nodoc:
+      NULL_JSON_BYTES = "null".to_slice
+      # :nodoc:
+      TRUE_JSON_BYTES = "true".to_slice
+      # :nodoc:
       FALSE_JSON_BYTES = "false".to_slice
+      # :nodoc:
       END_OBJ_NL_BYTES = "}\n".to_slice
-      EMPTY_OBJ_NL     = "{}\n".to_slice
+      # :nodoc:
+      EMPTY_OBJ_NL = "{}\n".to_slice
 
       @[AlwaysInline]
       private def write_fast_row(buf : IO::Memory, specs : Array(WriteColSpec), phys_row : Int32) : Nil
@@ -1006,20 +1011,42 @@ module Querious
     # Streaming NDJSON / JSON-array / multiline JSON `TableProvider` reading from any
     # `IOStore::ObjectStore` with transparent Gzip/Zstd decompression, projection pushdown,
     # limit pushdown, malformed-row skip/error-limit mode, and optional file tailing mode.
+    #
+    # ```
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("events.ndjson", %({"id":1,"ok":true}\n{"id":2,"ok":false}\n).to_slice)
+    # table = Querious::Connectors::NdjsonTable.new(store, "events.ndjson")
+    # session = Querious::Session.new
+    # session.register_table("events", table)
+    # batches = session.collect(session.sql("SELECT id FROM events WHERE ok = true"))
+    # batches.each(&.release)
+    # ```
     class NdjsonTable
       include TableProvider
 
+      # Backing object store holding the NDJSON/JSON file.
       getter store : IOStore::ObjectStore
+      # Object path inside `store`.
       getter path : String
+      # Table schema (explicitly provided or inferred from sample records).
       getter schema : Arrow::Schema
+      # Target number of rows per emitted `Arrow::RecordBatch`.
       getter batch_size : Int32
+      # Whether the table continuously tails appended lines (`Boundedness::Unbounded`).
       getter? tail : Bool
+      # Polling interval between object size checks in tail mode.
       getter poll_interval : Time::Span
+      # Compression codec (`Auto`, `None`, `Gzip`, or `Zstd`).
       getter compression : FileCompression
+      # Whether pretty-printed multiline JSON objects are supported.
       getter? multiline : Bool
+      # Error handling mode for malformed lines (`:fail` or `:skip`).
       getter on_error : Symbol
+      # Optional maximum malformed records allowed when `on_error` is `:skip`.
       getter max_errors : Int64?
 
+      # Creates an `NdjsonTable` for `@path` in `@store`. When `schema` is `nil`,
+      # infers the schema from up to `infer_rows` sample records.
       def initialize(
         @store : IOStore::ObjectStore,
         @path : String,
@@ -1037,10 +1064,13 @@ module Querious
         @schema = schema || NdjsonCodec.infer_schema(@store, @path, infer_rows, compression: @compression, multiline: @multiline)
       end
 
+      # Returns `Boundedness::Unbounded` when `tail?` is `true`, else `Boundedness::Bounded`.
       def boundedness : Boundedness
         @tail ? Boundedness::Unbounded : Boundedness::Bounded
       end
 
+      # Builds an `NdjsonScanExec` physical scan plan applying optional `projection`
+      # and `fetch` row limits.
       def scan(
         projection : Array(Int32)?,
         filters : Array(LogicalExpr),
@@ -1065,20 +1095,34 @@ module Querious
 
     # Physical scan operator for `NdjsonTable`.
     class NdjsonScanExec < ExecutionPlan
+      # Backing object store holding the NDJSON/JSON file.
       getter store : IOStore::ObjectStore
+      # Object path inside `store`.
       getter path : String
+      # Full unprojected schema of the NDJSON table.
       getter full_schema : Arrow::Schema
+      # Output schema after applying `projection` (if any).
       getter schema : Arrow::Schema
+      # Target number of rows per emitted `Arrow::RecordBatch`.
       getter batch_size : Int32
+      # Whether file tailing mode is enabled.
       getter? tail : Bool
+      # Polling interval used when `tail?` is `true`.
       getter poll_interval : Time::Span
+      # Optional zero-based column indices projected from `full_schema`.
       getter projection : Array(Int32)?
+      # Optional maximum number of rows to emit.
       getter fetch : Int64?
+      # Compression codec (`Auto`, `None`, `Gzip`, or `Zstd`).
       getter compression : FileCompression
+      # Whether pretty-printed multiline JSON objects are enabled.
       getter? multiline : Bool
+      # Malformed-row error policy (`:fail` or `:skip`).
       getter on_error : Symbol
+      # Optional maximum malformed records allowed when `on_error` is `:skip`.
       getter max_errors : Int64?
 
+      # Creates an `NdjsonScanExec` physical plan for `@path` in `@store`.
       def initialize(
         @store : IOStore::ObjectStore,
         @path : String,
@@ -1100,14 +1144,19 @@ module Querious
                   end
       end
 
+      # Returns `Boundedness::Unbounded` when tailing without a `fetch` limit,
+      # otherwise `Boundedness::Bounded`.
       def boundedness : Boundedness
         (@tail && @fetch.nil?) ? Boundedness::Unbounded : Boundedness::Bounded
       end
 
+      # Returns an empty array because `NdjsonScanExec` is a leaf scan operator.
       def children : Array(ExecutionPlan)
         [] of ExecutionPlan
       end
 
+      # Executes partition `0`, returning either a live tailing stream or a
+      # zero-allocation `FastNdjsonBatchStream`.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("NdjsonScanExec only has 1 partition, got #{partition}") unless partition == 0
 
@@ -1140,6 +1189,7 @@ module Querious
         end
       end
 
+      # Writes a human-readable EXPLAIN description of this scan operator to `io`.
       def describe(io : IO, indent : Int32 = 0) : Nil
         parts = ["NdjsonScanExec: #{@path.inspect}"]
         parts << "tail=true" if @tail
@@ -1257,18 +1307,29 @@ module Querious
     # Consumes any `RecordBatchStream` and writes NDJSON lines to an `IO` or
     # `IOStore::ObjectStore` path (with optional transparent Gzip/Zstd compression),
     # releasing every batch deterministically.
+    #
+    # ```
+    # out = IO::Memory.new
+    # sink = Querious::Connectors::NdjsonSink.new(out)
+    # # rows_written = sink.write_stream(stream)
+    # ```
     class NdjsonSink
       @io : IO?
       @store : IOStore::ObjectStore?
       @path : String?
       @compression : FileCompression
 
+      # Creates an `NdjsonSink` writing to an open `@io` with optional `@compression`.
       def initialize(@io : IO, @compression : FileCompression = FileCompression::None)
       end
 
+      # Creates an `NdjsonSink` writing to `@path` in `@store`, auto-detecting
+      # compression from `@path` by default.
       def initialize(@store : IOStore::ObjectStore, @path : String, @compression : FileCompression = FileCompression::Auto)
       end
 
+      # Drains `stream` into the configured target, releasing each `RecordBatch`
+      # after serialization, and returns the total number of rows written.
       def write_stream(stream : RecordBatchStream) : Int64
         if io = @io
           NdjsonSink.write_stream(stream, io, compression: @compression)
@@ -1279,6 +1340,8 @@ module Querious
         end
       end
 
+      # Drains `stream` and writes NDJSON lines directly to `io`, applying
+      # compression resolved from `compression` and optional `path`. Returns total rows written.
       def self.write_stream(
         stream : RecordBatchStream,
         io : IO,
@@ -1299,6 +1362,8 @@ module Querious
         written
       end
 
+      # Drains `stream` and writes NDJSON output to `path` in `store`, applying
+      # transparent compression resolved from `compression` and `path`. Returns total rows written.
       def self.write_stream(
         stream : RecordBatchStream,
         store : IOStore::ObjectStore,

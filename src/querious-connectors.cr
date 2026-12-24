@@ -30,6 +30,14 @@ module Querious
     # Registers an NDJSON / JSONL / JSON-array table at `uri` (supports schema inference,
     # transparent Gzip/Zstd decompression, multiline JSON, malformed-row handling, and
     # optional streaming file tailing).
+    #
+    # ```
+    # session = Querious::Session.new
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("events.ndjson", %({"id":1,"kind":"click"}\n).to_slice)
+    # session.register_object_store("mem://", store)
+    # session.register_ndjson("events", "mem://events.ndjson")
+    # ```
     def register_ndjson(
       name : String,
       uri : String,
@@ -60,6 +68,14 @@ module Querious
     # Registers a multi-file `ListingTable` over a directory, prefix, or glob `uri`
     # with Hive `key=value/` partition extraction & pruning, transparent Gzip/Zstd
     # decompression, and multi-partition parallel scanning.
+    #
+    # ```
+    # session = Querious::Session.new
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("logs/region=us/part-0.csv", "id,ok\n1,true\n".to_slice)
+    # session.register_object_store("mem://", store)
+    # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
+    # ```
     def register_listing(
       name : String,
       uri : String,

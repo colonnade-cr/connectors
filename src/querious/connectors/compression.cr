@@ -2,15 +2,27 @@ require "compress/gzip"
 require "querious-engine"
 
 module Querious
+  # File format parsers, writers, and compression codecs extended by `querious-connectors`.
   module IOFormat
-    # Transparent file compression codec for CSV, NDJSON, and ListingTable readers/writers.
+    # Transparent file compression codec for CSV, NDJSON, and `ListingTable` readers/writers.
+    #
+    # ```
+    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson.gz")  # => FileCompression::Gzip
+    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson.zst") # => FileCompression::Zstd
+    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson")     # => FileCompression::None
+    # ```
     enum FileCompression : UInt8
       # Auto-detect from file extension (`.gz`/`.gzip` -> Gzip, `.zst`/`.zstd` -> Zstd, else None).
       Auto = 0
+      # Uncompressed plain byte stream.
       None = 1
+      # Gzip compressed stream (`.gz` / `.gzip`).
       Gzip = 2
+      # Zstandard compressed stream (`.zst` / `.zstd`).
       Zstd = 3
 
+      # Resolves `FileCompression::Auto` into a concrete codec based on the file extension of `path`.
+      # Non-`Auto` variants are returned unchanged.
       def resolve(path : String) : FileCompression
         return self unless auto?
         lower = path.downcase
@@ -26,6 +38,7 @@ module Querious
   end
 
   module Connectors
+    # Convenience alias for `Querious::IOFormat::FileCompression`.
     alias FileCompression = IOFormat::FileCompression
 
     # :nodoc:
@@ -63,6 +76,18 @@ module Querious
     end
 
     # Streaming Zstd decompressor `IO` wrapping any readable `IO`.
+    #
+    # ```
+    # compressed = IO::Memory.new
+    # writer = Querious::Connectors::ZstdWriterIO.new(compressed)
+    # writer << "hello zstd"
+    # writer.close
+    #
+    # compressed.rewind
+    # reader = Querious::Connectors::ZstdReaderIO.new(compressed)
+    # reader.gets_to_end # => "hello zstd"
+    # reader.close
+    # ```
     class ZstdReaderIO < IO
       @io : IO
       @sync_close : Bool
@@ -73,6 +98,8 @@ module Querious
       @eof : Bool = false
       @closed : Bool = false
 
+      # Creates a new streaming Zstd reader decoding from `@io`.
+      # When `@sync_close` is `true`, closing this reader also closes `@io`.
       def initialize(@io : IO, @sync_close : Bool = true)
         @dstream = LibConnectorZstd.create_dstream
         raise Error.new("Failed to create ZSTD_DStream") if @dstream.null?
@@ -149,6 +176,7 @@ module Querious
         @io.close if @sync_close
       end
 
+      # Frees the underlying native `ZSTD_DStream` if not already closed.
       def finalize
         return if @closed
         @closed = true
@@ -157,6 +185,13 @@ module Querious
     end
 
     # Streaming Zstd compressor `IO` wrapping any writable `IO`.
+    #
+    # ```
+    # out = IO::Memory.new
+    # writer = Querious::Connectors::ZstdWriterIO.new(out, level: 3)
+    # writer.print("row1\nrow2\n")
+    # writer.close
+    # ```
     class ZstdWriterIO < IO
       @io : IO
       @sync_close : Bool
@@ -164,6 +199,8 @@ module Querious
       @out_buf : Bytes
       @closed : Bool = false
 
+      # Creates a new streaming Zstd writer encoding into `@io` at compression `level`.
+      # When `@sync_close` is `true`, closing this writer also closes `@io`.
       def initialize(@io : IO, level : Int32 = 3, @sync_close : Bool = false)
         @cstream = LibConnectorZstd.create_cstream
         raise Error.new("Failed to create ZSTD_CStream") if @cstream.null?
@@ -231,6 +268,7 @@ module Querious
         end
       end
 
+      # Frees the underlying native `ZSTD_CStream` if not already closed.
       def finalize
         return if @closed
         @closed = true
@@ -239,9 +277,22 @@ module Querious
     end
 
     # Transparent Gzip / Zstd reader & writer helpers.
+    #
+    # ```
+    # buf = IO::Memory.new
+    # Querious::Connectors::CompressionIO.with_writer(buf, "data.ndjson.gz") do |io|
+    #   io << %({"ok":true}\n)
+    # end
+    # buf.rewind
+    # reader = Querious::Connectors::CompressionIO.wrap_reader(buf, "data.ndjson.gz")
+    # reader.gets_to_end # => "{\"ok\":true}\n"
+    # reader.close
+    # ```
     module CompressionIO
       extend self
 
+      # Opens `path` from `store` and wraps the returned `IO` with the resolved
+      # decompression stream (closing the underlying stream on error or `#close`).
       def open_read_io(
         store : IOStore::ObjectStore,
         path : String,
@@ -256,6 +307,8 @@ module Querious
         end
       end
 
+      # Wraps an existing readable `io` with a Gzip or Zstd decompressor according
+      # to `compression` and `path`. Returns `io` directly when uncompressed.
       def wrap_reader(
         io : IO,
         path : String = "",
@@ -275,6 +328,8 @@ module Querious
         end
       end
 
+      # Opens `path` from `store` with transparent decompression, yields the
+      # readable `IO` to the block, and ensures it is closed afterward.
       def with_reader(
         store : IOStore::ObjectStore,
         path : String,
@@ -289,6 +344,9 @@ module Querious
         end
       end
 
+      # Wraps a writable `io` with the resolved compression codec, yields the
+      # compressed writer `IO` to the block, and flushes/finishes the compression
+      # frame without closing the underlying `io`.
       def with_writer(
         io : IO,
         path : String = "",

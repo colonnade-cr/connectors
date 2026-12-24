@@ -6,11 +6,21 @@ require "./ndjson"
 module Querious
   module Connectors
     # File format scanned by `ListingTable`.
+    #
+    # ```
+    # Querious::Connectors::ListingFormat::Auto.resolve("part-0.ndjson.gz") # => ListingFormat::Ndjson
+    # Querious::Connectors::ListingFormat::Auto.resolve("part-0.csv.zst")   # => ListingFormat::Csv
+    # ```
     enum ListingFormat : UInt8
-      Auto   = 0
-      Csv    = 1
+      # Auto-detect format from file extension (stripping optional `.gz`/`.zst` compression suffixes).
+      Auto = 0
+      # Comma/delimiter-separated values format.
+      Csv = 1
+      # Newline-delimited JSON, JSONL, or JSON-array format.
       Ndjson = 2
 
+      # Resolves `ListingFormat::Auto` into `ListingFormat::Ndjson` or `ListingFormat::Csv`
+      # based on `path`'s extension (ignoring trailing `.gz`, `.gzip`, `.zst`, `.zstd`).
       def resolve(path : String) : ListingFormat
         return self unless auto?
         lower = path.downcase
@@ -35,14 +45,23 @@ module Querious
 
     # Discovered object entry inside a `ListingTable`, carrying extracted Hive partition values.
     struct PartitionedFile
+      # Object path relative to the `IOStore::ObjectStore`.
       getter path : String
+      # Extracted Hive `key => value` partition column pairs for this file.
       getter partition_values : Hash(String, String)
 
+      # Creates a `PartitionedFile` entry for `@path` with optional `@partition_values`.
       def initialize(@path : String, @partition_values : Hash(String, String) = {} of String => String)
       end
     end
 
     # Glob & Hive partition helper utilities for `ListingTable`.
+    #
+    # ```
+    # prefix, regex = Querious::Connectors::ListingDiscovery.split_prefix_and_glob("logs/region=*/*.ndjson")
+    # parts = Querious::Connectors::ListingDiscovery.extract_hive_partitions("logs/region=us/part-0.ndjson", prefix)
+    # # => [{"region", "us"}]
+    # ```
     module ListingDiscovery
       extend self
 
@@ -64,6 +83,7 @@ module Querious
         {list_prefix, glob_to_regex(pattern)}
       end
 
+      # Compiles a path glob pattern supporting `*`, `**`, and `?` wildcards into an anchored `Regex`.
       def glob_to_regex(glob : String) : Regex
         sb = String::Builder.new
         sb << "\\A"
@@ -181,20 +201,35 @@ module Querious
     class ListingTable
       include TableProvider
 
+      # Backing object store from which files are discovered and read.
       getter store : IOStore::ObjectStore
+      # Directory prefix or glob pattern used to discover files.
       getter pattern : String
+      # Configured file format (`Auto`, `Csv`, or `Ndjson`).
       getter format : ListingFormat
+      # Deterministically sorted list of discovered `PartitionedFile` entries.
       getter files : Array(PartitionedFile)
+      # Schema of data columns read from each underlying file (excluding partition columns).
       getter file_schema : Arrow::Schema
+      # Partition columns `{name, data_type}` appended to `file_schema`.
       getter partition_columns : Array({String, Arrow::DataType})
+      # Combined table schema (`file_schema` followed by `partition_columns`).
       getter schema : Arrow::Schema
+      # CSV parsing options used when scanning CSV files.
       getter csv_options : IOFormat::CsvOptions
+      # Target number of rows per emitted `Arrow::RecordBatch`.
       getter batch_size : Int32
+      # Compression codec override (`Auto`, `None`, `Gzip`, or `Zstd`).
       getter compression : FileCompression
+      # Whether NDJSON files may contain pretty-printed multiline JSON objects.
       getter? multiline : Bool
+      # Error policy for malformed NDJSON records (`:fail` or `:skip`).
       getter on_error : Symbol
+      # Optional maximum malformed NDJSON records tolerated when `on_error` is `:skip`.
       getter max_errors : Int64?
 
+      # Discovers files matching `@pattern` in `@store`, extracts Hive partition columns
+      # (unless `hive_partitioning: false`), and infers or validates the table schema.
       def initialize(
         @store : IOStore::ObjectStore,
         @pattern : String,
@@ -258,6 +293,8 @@ module Querious
         end
       end
 
+      # Prunes `files` against partition predicates in `filters` and returns a
+      # `ListingScanExec` physical plan applying `projection` and `fetch`.
       def scan(
         projection : Array(Int32)?,
         filters : Array(LogicalExpr),
@@ -443,16 +480,27 @@ module Querious
 
     # Multi-partition parallel physical scan operator for `ListingTable`.
     class ListingScanExec < ExecutionPlan
+      # Backing object store used to open file streams.
       getter store : IOStore::ObjectStore
+      # Active files remaining after partition pruning.
       getter files : Array(PartitionedFile)
+      # Total number of files discovered prior to partition pruning.
       getter total_files : Int32
+      # Configured file format (`Auto`, `Csv`, or `Ndjson`).
       getter format : ListingFormat
+      # Data-only schema of each underlying file.
       getter file_schema : Arrow::Schema
+      # Hive partition columns `{name, data_type}` materialized per file.
       getter partition_columns : Array({String, Arrow::DataType})
+      # Full unprojected schema (`file_schema` + `partition_columns`).
       getter full_schema : Arrow::Schema
+      # Output schema after applying `projection` (if any).
       getter schema : Arrow::Schema
+      # Optional zero-based column indices projected from `full_schema`.
       getter projection : Array(Int32)?
+      # Optional maximum number of rows to scan across files.
       getter fetch : Int64?
+      # Number of parallel execution partitions used to shard `files`.
       getter partitions : Int32
 
       @csv_options : IOFormat::CsvOptions
@@ -462,6 +510,8 @@ module Querious
       @on_error : Symbol
       @max_errors : Int64?
 
+      # Creates a `ListingScanExec` plan over pruned `@files` with optional projection,
+      # row `fetch` limit, and parallel `@partitions` count.
       def initialize(
         @store : IOStore::ObjectStore,
         @files : Array(PartitionedFile),
@@ -488,10 +538,12 @@ module Querious
                   end
       end
 
+      # Returns `Boundedness::Bounded`.
       def boundedness : Boundedness
         Boundedness::Bounded
       end
 
+      # Returns `Partitioning::Unknown` with `partitions` output partitions.
       def output_partitioning : Partitioning
         Partitioning::Unknown.new(@partitions)
       end
@@ -522,10 +574,12 @@ module Querious
         end
       end
 
+      # Returns an empty array because `ListingScanExec` is a leaf scan operator.
       def children : Array(ExecutionPlan)
         [] of ExecutionPlan
       end
 
+      # Executes the file shard assigned to `partition` and returns a `ListingBatchStream`.
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         if partition < 0 || partition >= @partitions
           raise ArgumentError.new("ListingScanExec partition #{partition} out of range 0...#{@partitions}")
@@ -563,6 +617,8 @@ module Querious
         )
       end
 
+      # Writes a human-readable EXPLAIN summary (pruned/total files, partitions,
+      # projection, and fetch limit) to `io`.
       def describe(io : IO, indent : Int32 = 0) : Nil
         parts = ["ListingScanExec: files=#{@files.size}/#{@total_files}"]
         parts << "partitions=#{@partitions}" if @partitions > 1
@@ -609,6 +665,8 @@ module Querious
       @wm_sent : Bool = false
       @closed : Bool = false
 
+      # Initializes a pull-based stream over `@files`, splitting `projection` into
+      # underlying file columns and synthesized Hive partition `ConstantArray` columns.
       def initialize(
         @store,
         @files,

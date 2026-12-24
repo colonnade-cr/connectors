@@ -12,22 +12,27 @@ module Querious
       @pool : Arrow::MemoryPool
       @values : Array(JSON::Any?)
 
+      # Creates a nested JSON column builder for data type `@dt` with initial `capacity`.
       def initialize(@dt : Arrow::DataType, capacity : Int32, @pool : Arrow::MemoryPool)
         @values = Array(JSON::Any?).new(capacity)
       end
 
+      # Appends a parsed nested JSON value (or `nil` for SQL NULL).
       def append(val : JSON::Any?) : Nil
         @values << val
       end
 
+      # Appends a SQL NULL entry.
       def append_null : Nil
         @values << nil
       end
 
+      # Materializes all accumulated nested values into an off-GC `Arrow::ColumnArray`.
       def finish : Arrow::ColumnArray
         NdjsonCodec.build_column_from_values(@values, @dt, @pool)
       end
 
+      # Clears accumulated intermediate values without materializing an array.
       def release : Nil
         @values.clear
       end
@@ -36,6 +41,15 @@ module Querious
     # Zero-allocation streaming byte-slice NDJSON parser populating off-GC columnar
     # builders directly without constructing intermediate `JSON::Any` DOM hashes
     # for scalar columns, and supporting nested `StructArray` & `ListArray` columns.
+    #
+    # ```
+    # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
+    # builder = Querious::Connectors::FastNdjsonBatchBuilder.new(schema, 16, Arrow::MemoryPool.default)
+    # line = %({"id":42}).to_slice
+    # builder.parse_line(line.to_unsafe, line.size)
+    # batch = builder.finish
+    # batch.release
+    # ```
     class FastNdjsonBatchBuilder
       private enum ColKind : UInt8
         Int8
@@ -70,6 +84,7 @@ module Querious
                                  Arrow::Utf8ViewArrayBuilder |
                                  NestedJsonColumnBuilder
 
+      # Number of valid JSON object rows currently committed to this builder.
       getter row_count : Int32 = 0
 
       @schema : Arrow::Schema
@@ -94,6 +109,8 @@ module Querious
       @has_owned_str : Bool = false
       @has_nested : Bool = false
 
+      # Creates a `FastNdjsonBatchBuilder` pre-sized for `capacity` rows matching `@schema`
+      # using allocations from `@pool`.
       def initialize(@schema : Arrow::Schema, capacity : Int32, @pool : Arrow::MemoryPool)
         @num_cols = @schema.size
         @col_types = Array(Arrow::DataType).new(@num_cols) { |i| @schema[i].data_type }
@@ -253,6 +270,7 @@ module Querious
         true
       end
 
+      # Finalizes all column builders and transfers buffer ownership into an `Arrow::RecordBatch`.
       def finish : Arrow::RecordBatch
         cols = Array(Arrow::ColumnArray).new(@num_cols)
         begin
@@ -266,6 +284,7 @@ module Querious
         end
       end
 
+      # Releases all allocated column builders without producing a batch.
       def release : Nil
         @builders.each(&.release)
       end
@@ -670,8 +689,20 @@ module Querious
 
     # Pull-based zero-allocation streaming NDJSON / JSON-array / multiline JSON batch reader
     # with transparent Gzip/Zstd decompression and malformed-row skip/error-limit support.
+    #
+    # ```
+    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store.put("events.ndjson", %({"id":1}\n{"id":2}\n).to_slice)
+    # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
+    # stream = Querious::Connectors::FastNdjsonBatchStream.new(
+    #   store, "events.ndjson", schema, 1024, nil,
+    #   Arrow::MemoryPool.default, Querious::CancellationToken.new
+    # )
+    # stream.close
+    # ```
     class FastNdjsonBatchStream < RecordBatchStream
       getter schema : Arrow::Schema
+      # Number of malformed JSON records skipped when `on_error` is `:skip`.
       getter error_count : Int64 = 0_i64
 
       @io : IO?
@@ -695,6 +726,8 @@ module Querious
       @wm_sent : Bool = false
       @closed : Bool = false
 
+      # Opens `path` from `store` (resolving `compression` and auto-detecting top-level
+      # JSON arrays) and streams batches matching `@schema`.
       def initialize(
         store : IOStore::ObjectStore,
         path : String,
