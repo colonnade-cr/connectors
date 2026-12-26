@@ -249,7 +249,7 @@ module Querious
       def execute(partition : Int32, context : TaskContext) : RecordBatchStream
         raise ArgumentError.new("CdcScanExec only has 1 partition, got #{partition}") unless partition == 0
         if ch = @channel
-          ChannelCdcStream.new(@schema, ch, @batch_size, @fetch, context.memory_pool, context.cancellation)
+          ChannelCdcStream.new(@schema, ch, @batch_size, @fetch, context.memory_pool, ScopedCancellationToken.new(context.cancellation))
         else
           ReplayCdcStream.new(@schema, @events || [] of String, @batch_size, @fetch, context.memory_pool, context.cancellation)
         end

@@ -354,7 +354,7 @@ module Querious
           context : TaskContext,
         )
           @channel = Channel(StreamMessage).new(context.channel_capacity)
-          @cancellation = context.cancellation
+          @cancellation = ScopedCancellationToken.new(context.cancellation)
           sender = StreamSender.new(@channel, @cancellation)
           pool = context.memory_pool
 
@@ -690,7 +690,7 @@ module Querious
           context : TaskContext,
         )
           @channel = Channel(StreamMessage).new(context.channel_capacity)
-          @cancellation = context.cancellation
+          @cancellation = ScopedCancellationToken.new(context.cancellation)
           sender = StreamSender.new(@channel, @cancellation)
           pool = context.memory_pool
 
