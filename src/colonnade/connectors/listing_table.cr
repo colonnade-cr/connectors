@@ -1,15 +1,15 @@
-require "querious-engine"
+require "colonnade-engine"
 require "./compression"
 require "./csv_fast"
 require "./ndjson"
 
-module Querious
+module Colonnade
   module Connectors
     # File format scanned by `ListingTable`.
     #
     # ```
-    # Querious::Connectors::ListingFormat::Auto.resolve("part-0.ndjson.gz") # => ListingFormat::Ndjson
-    # Querious::Connectors::ListingFormat::Auto.resolve("part-0.csv.zst")   # => ListingFormat::Csv
+    # Colonnade::Connectors::ListingFormat::Auto.resolve("part-0.ndjson.gz") # => ListingFormat::Ndjson
+    # Colonnade::Connectors::ListingFormat::Auto.resolve("part-0.csv.zst")   # => ListingFormat::Csv
     # ```
     enum ListingFormat : UInt8
       # Auto-detect format from file extension (stripping optional `.gz`/`.zst` compression suffixes).
@@ -58,8 +58,8 @@ module Querious
     # Glob & Hive partition helper utilities for `ListingTable`.
     #
     # ```
-    # prefix, regex = Querious::Connectors::ListingDiscovery.split_prefix_and_glob("logs/region=*/*.ndjson")
-    # parts = Querious::Connectors::ListingDiscovery.extract_hive_partitions("logs/region=us/part-0.ndjson", prefix)
+    # prefix, regex = Colonnade::Connectors::ListingDiscovery.split_prefix_and_glob("logs/region=*/*.ndjson")
+    # parts = Colonnade::Connectors::ListingDiscovery.extract_hive_partitions("logs/region=us/part-0.ndjson", prefix)
     # # => [{"region", "us"}]
     # ```
     module ListingDiscovery
@@ -188,11 +188,11 @@ module Querious
     # - Multi-partition parallel scanning via `with_target_partitions`
     #
     # ```
-    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store = Colonnade::IOStore::InMemoryObjectStore.new
     # store.put("logs/region=us/part-0.ndjson", %({"status":200}\n).to_slice)
     # store.put("logs/region=eu/part-0.ndjson", %({"status":500}\n).to_slice)
     #
-    # session = Querious::Session.new
+    # session = Colonnade::Session.new
     # session.register_object_store("mem://", store)
     # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
     # batches = session.collect(session.sql("SELECT status, region FROM logs WHERE region = 'us'"))

@@ -1,4 +1,4 @@
-name: querious-connectors
+name: colonnade-connectors
 version: 0.1.0
 
 authors:
@@ -6,12 +6,12 @@ authors:
 
 description: |
   Zero-dependency streaming connectors and CDC decoders (NDJSON, Debezium CDC -> ChangelogOp,
-  HTTP Server-Sent Events, and WebSocket) for Querious.
+  HTTP Server-Sent Events, and WebSocket) for Colonnade.
 
 crystal: '>= 1.22.0'
 license: MIT
 
 dependencies:
-  querious-engine:
-    github: querious-cr/engine
+  colonnade-engine:
+    github: colonnade-cr/engine
     branch: main

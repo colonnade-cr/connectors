@@ -1,8 +1,8 @@
 require "json"
-require "../src/querious-connectors"
+require "../src/colonnade-connectors"
 
-include Querious
-include Querious::Connectors
+include Colonnade
+include Colonnade::Connectors
 
 # ---------------------------------------------------------------------------
 # Helpers & Assertions
@@ -430,7 +430,7 @@ end
 # Main Randomized Debezium CDC Fuzzer & Checkpoint/DLQ Validator
 # ---------------------------------------------------------------------------
 
-puts "=== querious-connectors Debezium CDC Fuzzer, Backpressure, DLQ & Checkpoint Validation ==="
+puts "=== colonnade-connectors Debezium CDC Fuzzer, Backpressure, DLQ & Checkpoint Validation ==="
 
 pool = Arrow::MemoryPool.new
 ctx = Fiber::ExecutionContext::Parallel.new("connectors-interop", maximum: 4)
@@ -686,6 +686,6 @@ ensure
 end
 
 Fiber.yield
-assert_true(pool.used_bytes == 0_i64, "MemoryPool leak detected in querious-connectors: #{pool.used_bytes} bytes!")
+assert_true(pool.used_bytes == 0_i64, "MemoryPool leak detected in colonnade-connectors: #{pool.used_bytes} bytes!")
 
-puts "=== PASS: querious-connectors (#{total_events} fuzzed CDC events, DLQ=#{expected_dlq}, tombstones=#{expected_tombstones}, crash+resume exact-once, EMIT CHANGES MV matched, 0 MemoryPool leaks) ==="
+puts "=== PASS: colonnade-connectors (#{total_events} fuzzed CDC events, DLQ=#{expected_dlq}, tombstones=#{expected_tombstones}, crash+resume exact-once, EMIT CHANGES MV matched, 0 MemoryPool leaks) ==="

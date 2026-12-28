@@ -4,9 +4,9 @@ require "sync"
 require "uri"
 require "./ndjson"
 require "./cdc"
-require "querious-engine"
+require "colonnade-engine"
 
-module Querious
+module Colonnade
   module Connectors
     # Wire payload decoding format for streaming transport connectors.
     enum PayloadFormat : UInt8
@@ -20,8 +20,8 @@ module Querious
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
-    # batch = Querious::Connectors::PayloadDecoder.decode(
-    #   %({"id":1}), schema, Querious::Connectors::PayloadFormat::Json
+    # batch = Colonnade::Connectors::PayloadDecoder.decode(
+    #   %({"id":1}), schema, Colonnade::Connectors::PayloadFormat::Json
     # )
     # batch.release
     # ```
@@ -117,7 +117,7 @@ module Querious
     #
     # ```
     # io = IO::Memory.new("event: tick\nid: 1\ndata: {\"price\":42}\n\n")
-    # Querious::Connectors::SseParser.each_event(io) do |evt|
+    # Colonnade::Connectors::SseParser.each_event(io) do |evt|
     #   puts "#{evt.event}: #{evt.data}"
     # end
     # ```
@@ -183,8 +183,8 @@ module Querious
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("msg", Arrow::DataType.utf8_view, nullable: false)])
-    # table = Querious::Connectors::SseSourceTable.new("http://127.0.0.1:8080/events", schema)
-    # session = Querious::Session.new
+    # table = Colonnade::Connectors::SseSourceTable.new("http://127.0.0.1:8080/events", schema)
+    # session = Colonnade::Session.new
     # session.register_table("sse_events", table)
     # ```
     class SseSourceTable
@@ -570,8 +570,8 @@ module Querious
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("price", Arrow::DataType.float64, nullable: false)])
-    # table = Querious::Connectors::WebSocketSourceTable.new("ws://127.0.0.1:8080/ticks", schema)
-    # session = Querious::Session.new
+    # table = Colonnade::Connectors::WebSocketSourceTable.new("ws://127.0.0.1:8080/ticks", schema)
+    # session = Colonnade::Session.new
     # session.register_table("ticks", table)
     # ```
     class WebSocketSourceTable

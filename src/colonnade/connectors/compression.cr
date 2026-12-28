@@ -1,15 +1,15 @@
 require "compress/gzip"
-require "querious-engine"
+require "colonnade-engine"
 
-module Querious
-  # File format parsers, writers, and compression codecs extended by `querious-connectors`.
+module Colonnade
+  # File format parsers, writers, and compression codecs extended by `colonnade-connectors`.
   module IOFormat
     # Transparent file compression codec for CSV, NDJSON, and `ListingTable` readers/writers.
     #
     # ```
-    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson.gz")  # => FileCompression::Gzip
-    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson.zst") # => FileCompression::Zstd
-    # Querious::IOFormat::FileCompression::Auto.resolve("events.ndjson")     # => FileCompression::None
+    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson.gz")  # => FileCompression::Gzip
+    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson.zst") # => FileCompression::Zstd
+    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson")     # => FileCompression::None
     # ```
     enum FileCompression : UInt8
       # Auto-detect from file extension (`.gz`/`.gzip` -> Gzip, `.zst`/`.zstd` -> Zstd, else None).
@@ -38,7 +38,7 @@ module Querious
   end
 
   module Connectors
-    # Convenience alias for `Querious::IOFormat::FileCompression`.
+    # Convenience alias for `Colonnade::IOFormat::FileCompression`.
     alias FileCompression = IOFormat::FileCompression
 
     # :nodoc:
@@ -79,12 +79,12 @@ module Querious
     #
     # ```
     # compressed = IO::Memory.new
-    # writer = Querious::Connectors::ZstdWriterIO.new(compressed)
+    # writer = Colonnade::Connectors::ZstdWriterIO.new(compressed)
     # writer << "hello zstd"
     # writer.close
     #
     # compressed.rewind
-    # reader = Querious::Connectors::ZstdReaderIO.new(compressed)
+    # reader = Colonnade::Connectors::ZstdReaderIO.new(compressed)
     # reader.gets_to_end # => "hello zstd"
     # reader.close
     # ```
@@ -188,7 +188,7 @@ module Querious
     #
     # ```
     # out = IO::Memory.new
-    # writer = Querious::Connectors::ZstdWriterIO.new(out, level: 3)
+    # writer = Colonnade::Connectors::ZstdWriterIO.new(out, level: 3)
     # writer.print("row1\nrow2\n")
     # writer.close
     # ```
@@ -280,11 +280,11 @@ module Querious
     #
     # ```
     # buf = IO::Memory.new
-    # Querious::Connectors::CompressionIO.with_writer(buf, "data.ndjson.gz") do |io|
+    # Colonnade::Connectors::CompressionIO.with_writer(buf, "data.ndjson.gz") do |io|
     #   io << %({"ok":true}\n)
     # end
     # buf.rewind
-    # reader = Querious::Connectors::CompressionIO.wrap_reader(buf, "data.ndjson.gz")
+    # reader = Colonnade::Connectors::CompressionIO.wrap_reader(buf, "data.ndjson.gz")
     # reader.gets_to_end # => "{\"ok\":true}\n"
     # reader.close
     # ```

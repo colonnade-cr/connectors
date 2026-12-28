@@ -1,5 +1,5 @@
 require "json"
-require "../src/querious-connectors"
+require "../src/colonnade-connectors"
 
 module ConnectorsBench
   struct BenchResult
@@ -103,7 +103,7 @@ module ConnectorsBench
     ])
 
     regions = ["us-east", "us-west", "eu-west", "ap-south"]
-    store = Querious::IOStore::MemoryObjectStore.new
+    store = Colonnade::IOStore::MemoryObjectStore.new
 
     csv_data = String.build(100_000 * 32) do |io|
       io << "id,region,amount,active\n"
@@ -124,24 +124,24 @@ module ConnectorsBench
     end
     store.put("events.ndjson", ndjson_data.to_slice)
 
-    env = Querious::RuntimeEnv.new(memory_pool: pool)
+    env = Colonnade::RuntimeEnv.new(memory_pool: pool)
 
     # 1. Read & parse 100k rows via CSV reader
-    csv_table = Querious::IOFormat::CsvTable.new(
+    csv_table = Colonnade::IOFormat::CsvTable.new(
       store,
       "events.csv",
       schema: schema,
-      options: Querious::IOFormat::CsvOptions.new(has_header: true, batch_size: 8_192),
+      options: Colonnade::IOFormat::CsvOptions.new(has_header: true, batch_size: 8_192),
     )
-    csv_plan = csv_table.scan(nil, [] of Querious::LogicalExpr, nil)
+    csv_plan = csv_table.scan(nil, [] of Colonnade::LogicalExpr, nil)
 
     results << measure("csv_read_100k_rows", 100_000_i64, "rows/s", warmup: 2, iterations: 8) do
-      stream = csv_plan.execute(0, Querious::TaskContext.new(env))
+      stream = csv_plan.execute(0, Colonnade::TaskContext.new(env))
       total_rows = 0_i64
       begin
         loop do
           msg = stream.next_message
-          break if msg.is_a?(Querious::EndOfStream)
+          break if msg.is_a?(Colonnade::EndOfStream)
           if msg.is_a?(Arrow::RecordBatch)
             total_rows += msg.row_count
             msg.release
@@ -154,21 +154,21 @@ module ConnectorsBench
     end
 
     # 2. Read & parse 50k NDJSON rows via NdjsonTable reader
-    ndjson_table = Querious::Connectors::NdjsonTable.new(
+    ndjson_table = Colonnade::Connectors::NdjsonTable.new(
       store,
       "events.ndjson",
       schema: schema,
       batch_size: 8_192,
     )
-    ndjson_plan = ndjson_table.scan(nil, [] of Querious::LogicalExpr, nil)
+    ndjson_plan = ndjson_table.scan(nil, [] of Colonnade::LogicalExpr, nil)
 
     results << measure("json_ndjson_read_50k_rows", 50_000_i64, "rows/s", warmup: 2, iterations: 8) do
-      stream = ndjson_plan.execute(0, Querious::TaskContext.new(env))
+      stream = ndjson_plan.execute(0, Colonnade::TaskContext.new(env))
       total_rows = 0_i64
       begin
         loop do
           msg = stream.next_message
-          break if msg.is_a?(Querious::EndOfStream)
+          break if msg.is_a?(Colonnade::EndOfStream)
           if msg.is_a?(Arrow::RecordBatch)
             total_rows += msg.row_count
             msg.release
@@ -180,7 +180,7 @@ module ConnectorsBench
       raise "Unexpected NDJSON row count: #{total_rows}" unless total_rows == 50_000_i64
     end
 
-    report = BenchReport.new("querious-connectors", results)
+    report = BenchReport.new("colonnade-connectors", results)
     if json_mode
       puts report.to_json
     else

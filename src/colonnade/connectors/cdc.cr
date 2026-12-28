@@ -1,8 +1,8 @@
 require "json"
 require "./ndjson"
-require "querious-engine"
+require "colonnade-engine"
 
-module Querious
+module Colonnade
   module Connectors
     # Decodes Debezium-format JSON CDC events into off-GC `Arrow::RecordBatch`es
     # carrying a `ChangelogOp` sidecar (`ops : Arrow::Int8Array`).
@@ -23,7 +23,7 @@ module Querious
     #   Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
     #   Arrow::Field.new("name", Arrow::DataType.utf8_view, nullable: false),
     # ])
-    # batch = Querious::Connectors::DebeziumCdcDecoder.decode_event(
+    # batch = Colonnade::Connectors::DebeziumCdcDecoder.decode_event(
     #   %({"op":"c","after":{"id":1,"name":"alice"}}),
     #   schema,
     # )
@@ -132,7 +132,7 @@ module Querious
     # (unbounded streaming) or an `Array(String)` of CDC JSON events (bounded replay).
     #
     # Emits changelog `RecordBatch`es carrying `ops : Int8Array` so SQL
-    # `EMIT CHANGES` queries and `Querious::MaterializedView` react directly to
+    # `EMIT CHANGES` queries and `Colonnade::MaterializedView` react directly to
     # external database inserts, updates, and deletes.
     #
     # ```
@@ -141,8 +141,8 @@ module Querious
     #   Arrow::Field.new("name", Arrow::DataType.utf8_view, nullable: false),
     # ])
     # events = [%({"op":"c","after":{"id":1,"name":"alice"}})]
-    # table = Querious::Connectors::CdcStreamTable.new(schema, events)
-    # session = Querious::Session.new
+    # table = Colonnade::Connectors::CdcStreamTable.new(schema, events)
+    # session = Colonnade::Session.new
     # session.register_table("users_cdc", table)
     # ```
     class CdcStreamTable
