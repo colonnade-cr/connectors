@@ -1,8 +1,8 @@
-# querious-connectors
+# colonnade-connectors
 
-Streaming connectors, multi-file partitioned `ListingTable`, fast CSV/NDJSON decoders, and Debezium CDC ingestion for Querious—combining Apache DataFusion's `ListingTable` / JSON data sources with Arroyo-style streaming CDC, SSE, and WebSocket connectors.
+Streaming connectors, multi-file partitioned `ListingTable`, fast CSV/NDJSON decoders, and Debezium CDC ingestion for Colonnade—combining Apache DataFusion's `ListingTable` / JSON data sources with Arroyo-style streaming CDC, SSE, and WebSocket connectors.
 
-Built on [`querious-cr/engine`](https://github.com/querious-cr/engine) with Crystal stdlib HTTP/WebSocket/Gzip support and transparent Zstd streaming via [`compress-cr/zstd`](https://github.com/compress-cr/zstd) (`libzstd`).
+Built on [`colonnade-cr/engine`](https://github.com/colonnade-cr/engine) with Crystal stdlib HTTP/WebSocket/Gzip support and transparent Zstd streaming via [`compress-cr/zstd`](https://github.com/compress-cr/zstd) (`libzstd`).
 
 ## Features
 
@@ -18,8 +18,8 @@ Add this to your application's `shard.yml`:
 
 ```yaml
 dependencies:
-  querious-connectors:
-    github: querious-cr/connectors
+  colonnade-connectors:
+    github: colonnade-cr/connectors
     branch: main
 ```
 
@@ -28,12 +28,12 @@ dependencies:
 ## Quick Example
 
 ```crystal
-require "querious-connectors"
+require "colonnade-connectors"
 
-session = Querious::Session.new
+session = Colonnade::Session.new
 
 # Register an in-memory object store with sample NDJSON data
-store = Querious::IOStore::InMemoryObjectStore.new
+store = Colonnade::IOStore::InMemoryObjectStore.new
 store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
 session.register_object_store("mem://", store)
 

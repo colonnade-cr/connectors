@@ -1,11 +1,11 @@
 require "http/server"
 require "./spec_helper"
 
-describe "Querious Ecosystem Streaming Connectors & CDC" do
+describe "Colonnade Ecosystem Streaming Connectors & CDC" do
   describe "NDJSON Connector (NdjsonCodec, NdjsonTable, NdjsonSink)" do
     it "infers schema, parses all types + NULLs, and round-trips through Session#sql and NdjsonSink" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
+        store = Colonnade::IOStore::MemoryObjectStore.new
         sample_ndjson = <<-NDJSON
           {"id": 1, "name": "alice", "score": 10, "active": true, "note": "first"}
           {"id": 2, "name": "bob", "score": 25.5, "active": false, "note": null}
@@ -14,7 +14,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         store.put("events.ndjson", sample_ndjson.to_slice)
 
         # Schema inference widens Int64 + Float64 -> Float64 and preserves order
-        inferred = Querious::Connectors::NdjsonCodec.infer_schema(sample_ndjson.lines)
+        inferred = Colonnade::Connectors::NdjsonCodec.infer_schema(sample_ndjson.lines)
         inferred.fields.map(&.name).should eq(["id", "name", "score", "active", "note"])
         inferred[0].data_type.should eq(Arrow::DataType.int64)
         inferred[1].data_type.should eq(Arrow::DataType.utf8_view)
@@ -22,14 +22,14 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         inferred[3].data_type.should eq(Arrow::DataType.boolean)
         inferred[4].data_type.should eq(Arrow::DataType.utf8_view)
 
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-        tbl = Querious::Connectors::NdjsonTable.new(store, "events.ndjson", batch_size: 2)
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+        tbl = Colonnade::Connectors::NdjsonTable.new(store, "events.ndjson", batch_size: 2)
         session.register_table("events", tbl)
 
         # Projection pushdown + filter + sort via SQL
         plan = session.sql("SELECT name, score, note FROM events WHERE active = true ORDER BY score")
         session.create_physical_plan(plan).explain.should contain("projection=[")
-        written = Querious::Connectors::NdjsonSink.write_stream(session.execute_stream(plan), store, "out.ndjson")
+        written = Colonnade::Connectors::NdjsonSink.write_stream(session.execute_stream(plan), store, "out.ndjson")
         written.should eq(2_i64)
 
         out_lines = String.new(store.get("out.ndjson")).lines
@@ -57,7 +57,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           %({"i8":-5,"i16":-300,"i32":-70000,"i64":-9000000000,"u8":200,"u16":60000,"u32":3000000000,"u64":5000000000,"f32":1.5,"f64":2.25,"flag":true,"ts":1700000000000,"text":"hello"}),
           %({"i8":null,"u64":null,"text":"with-nulls"}),
         ]
-        batch = Querious::Connectors::NdjsonCodec.parse_lines(typed_lines, full_schema, pool)
+        batch = Colonnade::Connectors::NdjsonCodec.parse_lines(typed_lines, full_schema, pool)
         begin
           batch.row_count.should eq(2)
           batch["i8"].as(Arrow::Int8Array)[0].should eq(-5_i8)
@@ -67,7 +67,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           batch["ts"].as(Arrow::Int64Array)[0].should eq(1_700_000_000_000_i64)
           batch["f32"].as(Arrow::Float32Array)[0].should eq(1.5_f32)
 
-          serialized = String.build { |io| Querious::Connectors::NdjsonCodec.write_batch(io, batch) }
+          serialized = String.build { |io| Colonnade::Connectors::NdjsonCodec.write_batch(io, batch) }
           serialized.lines.size.should eq(2)
           JSON.parse(serialized.lines[0])["u64"].as_i64.should eq(5_000_000_000_i64)
           JSON.parse(serialized.lines[1])["i8"].raw.should be_nil
@@ -79,7 +79,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
     it "tails newly appended NDJSON lines from a local file with tail: true" do
       with_checked_pool do |pool|
-        tmp_path = File.tempname("querious_tail", ".ndjson")
+        tmp_path = File.tempname("colonnade_tail", ".ndjson")
         begin
           File.write(tmp_path, %({"id":1,"val":"a"}\n))
           schema = Arrow::Schema.new([
@@ -87,8 +87,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             Arrow::Field.new("val", Arrow::DataType.utf8_view),
           ])
 
-          store = Querious::IOStore::LocalObjectStore.new
-          tbl = Querious::Connectors::NdjsonTable.new(
+          store = Colonnade::IOStore::LocalObjectStore.new
+          tbl = Colonnade::Connectors::NdjsonTable.new(
             store,
             tmp_path,
             schema: schema,
@@ -96,9 +96,9 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             tail: true,
             poll_interval: 10.milliseconds,
           )
-          tbl.boundedness.should eq(Querious::Boundedness::Unbounded)
+          tbl.boundedness.should eq(Colonnade::Boundedness::Unbounded)
 
-          session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+          session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
           session.register_table("tail_events", tbl)
 
           spawn do
@@ -151,18 +151,18 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           %({"op":"d","before":{"id":2,"region":"west","amount":20.0},"after":null,"ts_ms":1003}),
         ]
 
-        batch = Querious::Connectors::DebeziumCdcDecoder.decode_events(events, orders_schema, pool)
+        batch = Colonnade::Connectors::DebeziumCdcDecoder.decode_events(events, orders_schema, pool)
         begin
           batch.changelog?.should be_true
           batch.row_count.should eq(5) # r(1) + c(1) + u(2) + d(1)
           ops = batch.ops.not_nil!
-          ops_list = Array(Querious::ChangelogOp).new(batch.row_count) { |i| Querious::ChangelogOp.from_value(ops.raw_value(i)) }
+          ops_list = Array(Colonnade::ChangelogOp).new(batch.row_count) { |i| Colonnade::ChangelogOp.from_value(ops.raw_value(i)) }
           ops_list.should eq([
-            Querious::ChangelogOp::Insert,
-            Querious::ChangelogOp::Insert,
-            Querious::ChangelogOp::UpdateBefore,
-            Querious::ChangelogOp::UpdateAfter,
-            Querious::ChangelogOp::Delete,
+            Colonnade::ChangelogOp::Insert,
+            Colonnade::ChangelogOp::Insert,
+            Colonnade::ChangelogOp::UpdateBefore,
+            Colonnade::ChangelogOp::UpdateAfter,
+            Colonnade::ChangelogOp::Delete,
           ])
           batch["amount"].as(Arrow::Float64Array).to_a.should eq([10.0, 20.0, 10.0, 35.0, 20.0])
         ensure
@@ -174,10 +174,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
     it "drives SQL GROUP BY EMIT CHANGES and MaterializedView live on Debezium inserts, updates, and deletes" do
       with_checked_pool do |pool|
         ctx = Fiber::ExecutionContext::Parallel.new("cdc-mv-spec", maximum: 2)
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool, execution_context: ctx))
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool, execution_context: ctx))
 
         cdc_ch = Channel(String).new(8)
-        session.register_table("cdc_orders", Querious::Connectors::CdcStreamTable.new(orders_schema, cdc_ch))
+        session.register_table("cdc_orders", Colonnade::Connectors::CdcStreamTable.new(orders_schema, cdc_ch))
 
         ctx.spawn do
           # Insert order 1 (east, 10.0) & order 2 (west, 50.0)
@@ -202,7 +202,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         SQL
 
         stream = session.execute_stream(session.sql(sql))
-        mv = Querious::MaterializedView.new(stream.schema)
+        mv = Colonnade::MaterializedView.new(stream.schema)
         mv.consume(stream)
 
         # Final exact state: west was retracted completely; east has id=1 (40.0) + id=2 (50.0) = 90.0, cnt = 2
@@ -215,20 +215,20 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
     it "supports bounded CDC replay mode into SQL EMIT CHANGES and MaterializedView" do
       with_checked_pool do |pool|
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
         replay_events = [
           %({"op":"r","before":null,"after":{"id":1,"region":"north","amount":15.0}}),
           %({"op":"c","before":null,"after":{"id":2,"region":"north","amount":25.0}}),
           %({"op":"u","before":{"id":1,"region":"north","amount":15.0},"after":{"id":1,"region":"north","amount":5.0}}),
         ]
-        tbl = Querious::Connectors::CdcStreamTable.new(orders_schema, replay_events, batch_size: 2)
-        tbl.boundedness.should eq(Querious::Boundedness::Bounded)
+        tbl = Colonnade::Connectors::CdcStreamTable.new(orders_schema, replay_events, batch_size: 2)
+        tbl.boundedness.should eq(Colonnade::Boundedness::Bounded)
         session.register_table("replay_orders", tbl)
 
         stream = session.execute_stream(
           session.sql("SELECT region, SUM(amount) AS total FROM replay_orders GROUP BY region EMIT CHANGES")
         )
-        mv = Querious::MaterializedView.new(stream.schema)
+        mv = Colonnade::MaterializedView.new(stream.schema)
         mv.consume(stream)
 
         mv.rows.should eq([{"region" => "north", "total" => 30.0}])
@@ -276,13 +276,13 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         Fiber.yield
 
         begin
-          session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-          sse_table = Querious::Connectors::SseSourceTable.new(
+          session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+          sse_table = Colonnade::Connectors::SseSourceTable.new(
             "http://127.0.0.1:#{address.port}/events",
             tick_schema,
             event_filter: "tick",
           )
-          sse_table.boundedness.should eq(Querious::Boundedness::Unbounded)
+          sse_table.boundedness.should eq(Colonnade::Boundedness::Unbounded)
           session.register_table("sse_ticks", sse_table)
 
           batches = session.collect(session.sql("SELECT seq, price FROM sse_ticks LIMIT 5"))
@@ -335,8 +335,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         Fiber.yield
 
         begin
-          session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-          sse_table = Querious::Connectors::SseSourceTable.new(
+          session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+          sse_table = Colonnade::Connectors::SseSourceTable.new(
             "http://127.0.0.1:#{address.port}/events",
             tick_schema,
             reconnect: true,
@@ -388,12 +388,12 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         Fiber.yield
 
         begin
-          session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-          ws_table = Querious::Connectors::WebSocketSourceTable.new(
+          session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+          ws_table = Colonnade::Connectors::WebSocketSourceTable.new(
             "ws://127.0.0.1:#{address.port}/ws",
             tick_schema,
           )
-          ws_table.boundedness.should eq(Querious::Boundedness::Unbounded)
+          ws_table.boundedness.should eq(Colonnade::Boundedness::Unbounded)
           session.register_table("ws_ticks", ws_table)
 
           batches = session.collect(session.sql("SELECT symbol, price FROM ws_ticks LIMIT 4"))
@@ -425,15 +425,15 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
   describe "Hardened RFC-4180 CSV Connector & Transparent Compression" do
     it "parses multiline quoted fields, distinguishes quoted empty string from NULL, and rejects trailing junk after closing quote" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
+        store = Colonnade::IOStore::MemoryObjectStore.new
         csv_text = "id,note,tag\n" \
                    "1,\"line one\nline two\",\"\"\n" \
                    "2,\"she said \"\"hi\"\"\nnext line\",\n" \
                    "3,\"plain\",ok\n"
         store.put("notes.csv", csv_text.to_slice)
 
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-        tbl = Querious::IOFormat::CsvTable.new(store, "notes.csv")
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+        tbl = Colonnade::IOFormat::CsvTable.new(store, "notes.csv")
         session.register_table("notes", tbl)
 
         out = session.collect(session.sql("SELECT id, note, tag FROM notes ORDER BY id"))
@@ -453,11 +453,11 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         end
 
         # Also verify streaming file (non-IO::Memory) multiline quoted fields via LocalObjectStore
-        tmp = File.tempname("querious_ml", ".csv")
+        tmp = File.tempname("colonnade_ml", ".csv")
         begin
           File.write(tmp, csv_text)
-          local_store = Querious::IOStore::LocalObjectStore.new
-          ltbl = Querious::IOFormat::CsvTable.new(local_store, tmp)
+          local_store = Colonnade::IOStore::LocalObjectStore.new
+          ltbl = Colonnade::IOFormat::CsvTable.new(local_store, tmp)
           session.register_table("local_notes", ltbl)
           lout = session.collect(session.sql("SELECT id, note, tag FROM local_notes ORDER BY id"))
           begin
@@ -476,9 +476,9 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           Arrow::Field.new("a", Arrow::DataType.utf8_view),
           Arrow::Field.new("b", Arrow::DataType.int64),
         ])
-        bad_tbl = Querious::IOFormat::CsvTable.new(store, "bad_quote.csv", schema: bad_schema)
+        bad_tbl = Colonnade::IOFormat::CsvTable.new(store, "bad_quote.csv", schema: bad_schema)
         session.register_table("bad_quote", bad_tbl)
-        expect_raises(Querious::Error, /trailing character/) do
+        expect_raises(Colonnade::Error, /trailing character/) do
           session.collect(session.sql("SELECT * FROM bad_quote"))
         end
       end
@@ -486,7 +486,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
     it "supports quote_char, escape_char, comment_char, null_values, skip_rows, malformed_mode::Skip, and all numeric/temporal CSV types" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
+        store = Colonnade::IOStore::MemoryObjectStore.new
         custom_csv = <<-CSV
           METADATA LINE 1
           # leading comment
@@ -504,7 +504,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           Arrow::Field.new("label", Arrow::DataType.utf8_view),
           Arrow::Field.new("val", Arrow::DataType.int64),
         ])
-        opts = Querious::IOFormat::CsvOptions.new(
+        opts = Colonnade::IOFormat::CsvOptions.new(
           has_header: true,
           delimiter: ';',
           quote_char: '\'',
@@ -512,10 +512,10 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           comment_char: '#',
           null_values: ["NA", "NULL"],
           skip_rows: 1,
-          malformed_mode: Querious::IOFormat::CsvMalformedMode::Skip,
+          malformed_mode: Colonnade::IOFormat::CsvMalformedMode::Skip,
         )
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-        session.register_table("custom", Querious::IOFormat::CsvTable.new(store, "custom.csv", schema: schema, options: opts))
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+        session.register_table("custom", Colonnade::IOFormat::CsvTable.new(store, "custom.csv", schema: schema, options: opts))
 
         out = session.collect(session.sql("SELECT id, label, val FROM custom ORDER BY id"))
         begin
@@ -543,7 +543,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
                     "-7,-300,200,60000,3000000000,9000000000,1.25,2024-05-01,2024-05-01T12:30:00.500Z,250ms\n" \
                     ",,,,,,,,,\n"
         store.put("typed.csv", typed_csv.to_slice)
-        session.register_table("typed_csv", Querious::IOFormat::CsvTable.new(store, "typed.csv", schema: typed_schema))
+        session.register_table("typed_csv", Colonnade::IOFormat::CsvTable.new(store, "typed.csv", schema: typed_schema))
 
         tout = session.collect(session.sql("SELECT * FROM typed_csv"))
         begin
@@ -556,7 +556,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           b["u32"].as(Arrow::UInt32Array).to_a.should eq([3_000_000_000_u32, nil])
           b["u64"].as(Arrow::UInt64Array).to_a.should eq([9_000_000_000_u64, nil])
           b["f32"].as(Arrow::Float32Array).to_a.should eq([1.25_f32, nil])
-          expected_days = Querious::Connectors::FastParse.civil_to_days(2024, 5, 1)
+          expected_days = Colonnade::Connectors::FastParse.civil_to_days(2024, 5, 1)
           b["dt"].as(Arrow::Int32Array).to_a.should eq([expected_days, nil])
           expected_ts = Time.parse_rfc3339("2024-05-01T12:30:00.500Z").to_unix_ms.to_i64
           b["ts"].as(Arrow::Int64Array).to_a.should eq([expected_ts, nil])
@@ -569,8 +569,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
     it "transparently compresses and decompresses Gzip (.gz) and Zstd (.zst) CSV & NDJSON files" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+        store = Colonnade::IOStore::MemoryObjectStore.new
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
         schema = Arrow::Schema.new([
           Arrow::Field.new("id", Arrow::DataType.int64, nullable: false),
           Arrow::Field.new("msg", Arrow::DataType.utf8_view, nullable: true),
@@ -585,8 +585,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           [{"gz", ".gz"}, {"zst", ".zst"}].each do |tag, ext|
             # CSV write + auto-detected read
             csv_path = "data#{ext == ".gz" ? ".csv.gz" : ".csv.zst"}"
-            Querious::IOFormat::CsvWriter.write_file(session.execute_stream(session.sql("SELECT * FROM src")), store, csv_path)
-            csv_tbl = Querious::IOFormat::CsvTable.new(store, csv_path)
+            Colonnade::IOFormat::CsvWriter.write_file(session.execute_stream(session.sql("SELECT * FROM src")), store, csv_path)
+            csv_tbl = Colonnade::IOFormat::CsvTable.new(store, csv_path)
             session.register_table("c_#{tag}", csv_tbl)
             cout = session.collect(session.sql("SELECT id, msg FROM c_#{tag} ORDER BY id"))
             begin
@@ -598,8 +598,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
             # NDJSON write + auto-detected read
             json_path = "data#{ext == ".gz" ? ".ndjson.gz" : ".ndjson.zst"}"
-            Querious::Connectors::NdjsonSink.write_stream(session.execute_stream(session.sql("SELECT * FROM src")), store, json_path)
-            json_tbl = Querious::Connectors::NdjsonTable.new(store, json_path)
+            Colonnade::Connectors::NdjsonSink.write_stream(session.execute_stream(session.sql("SELECT * FROM src")), store, json_path)
+            json_tbl = Colonnade::Connectors::NdjsonTable.new(store, json_path)
             session.register_table("j_#{tag}", json_tbl)
             jout = session.collect(session.sql("SELECT id, msg FROM j_#{tag} ORDER BY id"))
             begin
@@ -636,7 +636,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           %({"id":2,"dt":"2024-05-02","ts":"2024-05-02T00:00:00Z","tags":null,"user":null}),
         ]
 
-        batch = Querious::Connectors::NdjsonCodec.parse_lines(lines, schema, pool)
+        batch = Colonnade::Connectors::NdjsonCodec.parse_lines(lines, schema, pool)
         begin
           batch.row_count.should eq(2)
           tags = batch["tags"].as(Arrow::ListArray)
@@ -653,7 +653,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           u.child("age").as(Arrow::Int64Array)[0].should eq(30_i64)
 
           # Round-trip encode via write_batch (verifying nested JSON + ISO-8601 Timestamp/Date32)
-          encoded = String.build { |io| Querious::Connectors::NdjsonCodec.write_batch(io, batch) }
+          encoded = String.build { |io| Colonnade::Connectors::NdjsonCodec.write_batch(io, batch) }
           out_lines = encoded.lines
           out_lines.size.should eq(2)
           j0 = JSON.parse(out_lines[0])
@@ -677,7 +677,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
             Arrow::Int64Array.from_values([10_i64, 20_i64, 30_i64], pool: pool).as(Arrow::ColumnArray),
           ])
           begin
-            row2 = Querious::Connectors::NdjsonCodec.row_to_json(const_batch, 2)
+            row2 = Colonnade::Connectors::NdjsonCodec.row_to_json(const_batch, 2)
             JSON.parse(row2).should eq(JSON.parse(%({"env":"prod","n":30})))
           ensure
             const_batch.release
@@ -690,8 +690,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
 
     it "reads top-level JSON arrays ([...]), pretty-printed multiline JSON, and enforces on_error: :skip / max_errors" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+        store = Colonnade::IOStore::MemoryObjectStore.new
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
 
         # 1. Top-level JSON array (auto-detected without multiline flag)
         json_arr = <<-JSON
@@ -702,7 +702,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           ]
           JSON
         store.put("items.json", json_arr.to_slice)
-        session.register_table("arr_tbl", Querious::Connectors::NdjsonTable.new(store, "items.json"))
+        session.register_table("arr_tbl", Colonnade::Connectors::NdjsonTable.new(store, "items.json"))
         out1 = session.collect(session.sql("SELECT id, name FROM arr_tbl ORDER BY id"))
         begin
           out1[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64, 3_i64])
@@ -723,7 +723,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
           }
           JSON
         store.put("pretty.json", pretty.to_slice)
-        session.register_table("pretty_tbl", Querious::Connectors::NdjsonTable.new(store, "pretty.json", multiline: true))
+        session.register_table("pretty_tbl", Colonnade::Connectors::NdjsonTable.new(store, "pretty.json", multiline: true))
         out2 = session.collect(session.sql("SELECT id, name FROM pretty_tbl ORDER BY id"))
         begin
           out2[0]["id"].as(Arrow::Int64Array).to_a.should eq([10_i64, 20_i64])
@@ -746,7 +746,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         ])
 
         # With max_errors: 2 -> succeeds and yields the 2 valid rows
-        session.register_table("dirty_ok", Querious::Connectors::NdjsonTable.new(store, "dirty.ndjson", schema: sch, on_error: :skip, max_errors: 2_i64))
+        session.register_table("dirty_ok", Colonnade::Connectors::NdjsonTable.new(store, "dirty.ndjson", schema: sch, on_error: :skip, max_errors: 2_i64))
         out3 = session.collect(session.sql("SELECT id, name FROM dirty_ok ORDER BY id"))
         begin
           out3[0]["id"].as(Arrow::Int64Array).to_a.should eq([1_i64, 2_i64])
@@ -756,7 +756,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         end
 
         # With max_errors: 1 -> exceeds error limit and raises cleanly with zero leaks
-        session.register_table("dirty_fail", Querious::Connectors::NdjsonTable.new(store, "dirty.ndjson", schema: sch, on_error: :skip, max_errors: 1_i64))
+        session.register_table("dirty_fail", Colonnade::Connectors::NdjsonTable.new(store, "dirty.ndjson", schema: sch, on_error: :skip, max_errors: 1_i64))
         expect_raises(Exception) do
           session.collect(session.sql("SELECT id, name FROM dirty_fail"))
         end
@@ -767,8 +767,8 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
   describe "ListingTable (Multi-File Glob Discovery, Hive Partitioning & Parallel Scanning)" do
     it "discovers partitioned CSV.gz and NDJSON.zst files, prunes Hive partitions, and scans in parallel" do
       with_checked_pool do |pool|
-        store = Querious::IOStore::MemoryObjectStore.new
-        session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+        store = Colonnade::IOStore::MemoryObjectStore.new
+        session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
         session.object_stores.register("lake", store)
 
         # Write 4 Hive-partitioned compressed CSV files across 2 regions x 2 dates
@@ -780,7 +780,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         ].each do |region, dt, body|
           path = "sales/region=#{region}/dt=#{dt}/part-0.csv.gz"
           store.open_write(path) do |io|
-            Querious::Connectors::CompressionIO.with_writer(io, path) { |w| w << body }
+            Colonnade::Connectors::CompressionIO.with_writer(io, path) { |w| w << body }
           end
         end
         # Unrelated file that glob should ignore
@@ -804,7 +804,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         end
 
         # Multi-partition parallel scan over all 4 files!
-        par_session = Querious::Session.new(Querious::RuntimeEnv.default_parallel(memory_pool: pool, target_partitions: 4))
+        par_session = Colonnade::Session.new(Colonnade::RuntimeEnv.default_parallel(memory_pool: pool, target_partitions: 4))
         par_session.register_table("sales_par", lt)
         q_par = par_session.sql("SELECT region, SUM(amount) AS total FROM sales_par GROUP BY region ORDER BY region")
         par_phys = par_session.create_physical_plan(q_par)
@@ -829,7 +829,7 @@ describe "Querious Ecosystem Streaming Connectors & CDC" do
         ].each do |svc, body|
           path = "logs/service=#{svc}/events.ndjson.zst"
           store.open_write(path) do |io|
-            Querious::Connectors::CompressionIO.with_writer(io, path) { |w| w << body }
+            Colonnade::Connectors::CompressionIO.with_writer(io, path) { |w| w << body }
           end
         end
         session.register_listing("logs_lake", "lake://logs/**/*.ndjson.zst")

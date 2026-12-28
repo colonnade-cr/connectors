@@ -1,9 +1,9 @@
 require "json"
-require "querious-engine"
+require "colonnade-engine"
 require "./compression"
 require "./csv_fast"
 
-module Querious
+module Colonnade
   module Connectors
     # Collects parsed `JSON::Any?` values for nested `Struct` / `List` columns
     # inside `FastNdjsonBatchBuilder` and materializes them cleanly on `#finish`.
@@ -44,7 +44,7 @@ module Querious
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
-    # builder = Querious::Connectors::FastNdjsonBatchBuilder.new(schema, 16, Arrow::MemoryPool.default)
+    # builder = Colonnade::Connectors::FastNdjsonBatchBuilder.new(schema, 16, Arrow::MemoryPool.default)
     # line = %({"id":42}).to_slice
     # builder.parse_line(line.to_unsafe, line.size)
     # batch = builder.finish
@@ -691,12 +691,12 @@ module Querious
     # with transparent Gzip/Zstd decompression and malformed-row skip/error-limit support.
     #
     # ```
-    # store = Querious::IOStore::InMemoryObjectStore.new
+    # store = Colonnade::IOStore::InMemoryObjectStore.new
     # store.put("events.ndjson", %({"id":1}\n{"id":2}\n).to_slice)
     # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
-    # stream = Querious::Connectors::FastNdjsonBatchStream.new(
+    # stream = Colonnade::Connectors::FastNdjsonBatchStream.new(
     #   store, "events.ndjson", schema, 1024, nil,
-    #   Arrow::MemoryPool.default, Querious::CancellationToken.new
+    #   Arrow::MemoryPool.default, Colonnade::CancellationToken.new
     # )
     # stream.close
     # ```

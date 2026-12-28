@@ -1,21 +1,21 @@
-require "querious-engine"
-require "./querious/connectors/compression"
-require "./querious/connectors/csv_fast"
-require "./querious/connectors/ndjson"
-require "./querious/connectors/listing_table"
-require "./querious/connectors/cdc"
-require "./querious/connectors/stream_transports"
+require "colonnade-engine"
+require "./colonnade/connectors/compression"
+require "./colonnade/connectors/csv_fast"
+require "./colonnade/connectors/ndjson"
+require "./colonnade/connectors/listing_table"
+require "./colonnade/connectors/cdc"
+require "./colonnade/connectors/stream_transports"
 
-module Querious
+module Colonnade
   # Streaming connectors, multi-file partitioned `ListingTable`, fast byte-slice
   # CSV/NDJSON parsers, Debezium CDC decoders, and HTTP SSE/WebSocket sources
-  # for Querious.
+  # for Colonnade.
   #
   # ```
-  # require "querious-connectors"
+  # require "colonnade-connectors"
   #
-  # session = Querious::Session.new
-  # store = Querious::IOStore::InMemoryObjectStore.new
+  # session = Colonnade::Session.new
+  # store = Colonnade::IOStore::InMemoryObjectStore.new
   # store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
   # session.register_object_store("mem://", store)
   #
@@ -32,8 +32,8 @@ module Querious
     # optional streaming file tailing).
     #
     # ```
-    # session = Querious::Session.new
-    # store = Querious::IOStore::InMemoryObjectStore.new
+    # session = Colonnade::Session.new
+    # store = Colonnade::IOStore::InMemoryObjectStore.new
     # store.put("events.ndjson", %({"id":1,"kind":"click"}\n).to_slice)
     # session.register_object_store("mem://", store)
     # session.register_ndjson("events", "mem://events.ndjson")
@@ -70,8 +70,8 @@ module Querious
     # decompression, and multi-partition parallel scanning.
     #
     # ```
-    # session = Querious::Session.new
-    # store = Querious::IOStore::InMemoryObjectStore.new
+    # session = Colonnade::Session.new
+    # store = Colonnade::IOStore::InMemoryObjectStore.new
     # store.put("logs/region=us/part-0.csv", "id,ok\n1,true\n".to_slice)
     # session.register_object_store("mem://", store)
     # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
