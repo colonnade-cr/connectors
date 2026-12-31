@@ -17,7 +17,7 @@ module QueryFlow
   # session = QueryFlow::Session.new
   # store = QueryFlow::IOStore::InMemoryObjectStore.new
   # store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
-  # session.register_object_store("mem://", store)
+  # session.register_object_store("mem", store)
   #
   # session.register_ndjson("events", "mem://events.ndjson")
   # batches = session.collect(session.sql("SELECT COUNT(*) FROM events"))
@@ -35,7 +35,7 @@ module QueryFlow
     # session = QueryFlow::Session.new
     # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("events.ndjson", %({"id":1,"kind":"click"}\n).to_slice)
-    # session.register_object_store("mem://", store)
+    # session.register_object_store("mem", store)
     # session.register_ndjson("events", "mem://events.ndjson")
     # ```
     def register_ndjson(
@@ -73,7 +73,7 @@ module QueryFlow
     # session = QueryFlow::Session.new
     # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("logs/region=us/part-0.csv", "id,ok\n1,true\n".to_slice)
-    # session.register_object_store("mem://", store)
+    # session.register_object_store("mem", store)
     # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
     # ```
     def register_listing(

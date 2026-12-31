@@ -193,7 +193,7 @@ module QueryFlow
     # store.put("logs/region=eu/part-0.ndjson", %({"status":500}\n).to_slice)
     #
     # session = QueryFlow::Session.new
-    # session.register_object_store("mem://", store)
+    # session.register_object_store("mem", store)
     # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
     # batches = session.collect(session.sql("SELECT status, region FROM logs WHERE region = 'us'"))
     # batches.each(&.release)
