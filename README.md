@@ -30,18 +30,16 @@ dependencies:
 ```crystal
 require "queryflow-connectors"
 
-session = QueryFlow::Session.new
+QueryFlow::Session.open do |session|
+  # Register an in-memory object store with sample NDJSON data
+  store = QueryFlow::IOStore::InMemoryObjectStore.new
+  store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
+  session.register_object_store("mem", store)
 
-# Register an in-memory object store with sample NDJSON data
-store = QueryFlow::IOStore::InMemoryObjectStore.new
-store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
-session.register_object_store("mem://", store)
+  session.register_ndjson("events", "mem://events.ndjson")
 
-session.register_ndjson("events", "mem://events.ndjson")
-
-batches = session.collect(session.sql("SELECT COUNT(*) AS total FROM events"))
-puts "Loaded #{batches.sum(&.row_count)} summary row(s)"
-batches.each(&.release)
+  puts session.sql_df("SELECT COUNT(*) AS total FROM events").show
+end
 ```
 
 ## Testing & Benchmarking
