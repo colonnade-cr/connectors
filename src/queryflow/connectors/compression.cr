@@ -1,15 +1,15 @@
 require "compress/gzip"
-require "colonnade-engine"
+require "queryflow-engine"
 
-module Colonnade
-  # File format parsers, writers, and compression codecs extended by `colonnade-connectors`.
+module QueryFlow
+  # File format parsers, writers, and compression codecs extended by `queryflow-connectors`.
   module IOFormat
     # Transparent file compression codec for CSV, NDJSON, and `ListingTable` readers/writers.
     #
     # ```
-    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson.gz")  # => FileCompression::Gzip
-    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson.zst") # => FileCompression::Zstd
-    # Colonnade::IOFormat::FileCompression::Auto.resolve("events.ndjson")     # => FileCompression::None
+    # QueryFlow::IOFormat::FileCompression::Auto.resolve("events.ndjson.gz")  # => FileCompression::Gzip
+    # QueryFlow::IOFormat::FileCompression::Auto.resolve("events.ndjson.zst") # => FileCompression::Zstd
+    # QueryFlow::IOFormat::FileCompression::Auto.resolve("events.ndjson")     # => FileCompression::None
     # ```
     enum FileCompression : UInt8
       # Auto-detect from file extension (`.gz`/`.gzip` -> Gzip, `.zst`/`.zstd` -> Zstd, else None).
@@ -38,7 +38,7 @@ module Colonnade
   end
 
   module Connectors
-    # Convenience alias for `Colonnade::IOFormat::FileCompression`.
+    # Convenience alias for `QueryFlow::IOFormat::FileCompression`.
     alias FileCompression = IOFormat::FileCompression
 
     # :nodoc:
@@ -79,12 +79,12 @@ module Colonnade
     #
     # ```
     # compressed = IO::Memory.new
-    # writer = Colonnade::Connectors::ZstdWriterIO.new(compressed)
+    # writer = QueryFlow::Connectors::ZstdWriterIO.new(compressed)
     # writer << "hello zstd"
     # writer.close
     #
     # compressed.rewind
-    # reader = Colonnade::Connectors::ZstdReaderIO.new(compressed)
+    # reader = QueryFlow::Connectors::ZstdReaderIO.new(compressed)
     # reader.gets_to_end # => "hello zstd"
     # reader.close
     # ```
@@ -188,7 +188,7 @@ module Colonnade
     #
     # ```
     # out = IO::Memory.new
-    # writer = Colonnade::Connectors::ZstdWriterIO.new(out, level: 3)
+    # writer = QueryFlow::Connectors::ZstdWriterIO.new(out, level: 3)
     # writer.print("row1\nrow2\n")
     # writer.close
     # ```
@@ -280,11 +280,11 @@ module Colonnade
     #
     # ```
     # buf = IO::Memory.new
-    # Colonnade::Connectors::CompressionIO.with_writer(buf, "data.ndjson.gz") do |io|
+    # QueryFlow::Connectors::CompressionIO.with_writer(buf, "data.ndjson.gz") do |io|
     #   io << %({"ok":true}\n)
     # end
     # buf.rewind
-    # reader = Colonnade::Connectors::CompressionIO.wrap_reader(buf, "data.ndjson.gz")
+    # reader = QueryFlow::Connectors::CompressionIO.wrap_reader(buf, "data.ndjson.gz")
     # reader.gets_to_end # => "{\"ok\":true}\n"
     # reader.close
     # ```

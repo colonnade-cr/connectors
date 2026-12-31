@@ -1,17 +1,17 @@
 require "json"
-require "colonnade-engine"
+require "queryflow-engine"
 require "./csv_fast"
 require "./ndjson_fast"
 
-module Colonnade
+module QueryFlow
   module Connectors
     # Streaming NDJSON (Newline-Delimited JSON) codec for converting between
     # JSON text lines and off-GC `Arrow::RecordBatch`es.
     #
     # ```
     # lines = [%({"id":1,"score":9.5}), %({"id":2,"score":8.0})]
-    # schema = Colonnade::Connectors::NdjsonCodec.infer_schema(lines)
-    # batch = Colonnade::Connectors::NdjsonCodec.parse_lines(lines, schema)
+    # schema = QueryFlow::Connectors::NdjsonCodec.infer_schema(lines)
+    # batch = QueryFlow::Connectors::NdjsonCodec.parse_lines(lines, schema)
     # batch.release
     # ```
     module NdjsonCodec
@@ -1013,10 +1013,10 @@ module Colonnade
     # limit pushdown, malformed-row skip/error-limit mode, and optional file tailing mode.
     #
     # ```
-    # store = Colonnade::IOStore::InMemoryObjectStore.new
+    # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("events.ndjson", %({"id":1,"ok":true}\n{"id":2,"ok":false}\n).to_slice)
-    # table = Colonnade::Connectors::NdjsonTable.new(store, "events.ndjson")
-    # session = Colonnade::Session.new
+    # table = QueryFlow::Connectors::NdjsonTable.new(store, "events.ndjson")
+    # session = QueryFlow::Session.new
     # session.register_table("events", table)
     # batches = session.collect(session.sql("SELECT id FROM events WHERE ok = true"))
     # batches.each(&.release)
@@ -1310,7 +1310,7 @@ module Colonnade
     #
     # ```
     # out = IO::Memory.new
-    # sink = Colonnade::Connectors::NdjsonSink.new(out)
+    # sink = QueryFlow::Connectors::NdjsonSink.new(out)
     # # rows_written = sink.write_stream(stream)
     # ```
     class NdjsonSink

@@ -1,4 +1,4 @@
-name: colonnade-connectors
+name: queryflow-connectors
 version: 0.1.0
 
 authors:
@@ -6,12 +6,12 @@ authors:
 
 description: |
   Zero-dependency streaming connectors and CDC decoders (NDJSON, Debezium CDC -> ChangelogOp,
-  HTTP Server-Sent Events, and WebSocket) for Colonnade.
+  HTTP Server-Sent Events, and WebSocket) for QueryFlow.
 
 crystal: '>= 1.22.0'
 license: MIT
 
 dependencies:
-  colonnade-engine:
-    github: colonnade-cr/engine
+  queryflow-engine:
+    github: queryflow-cr/engine
     branch: main
