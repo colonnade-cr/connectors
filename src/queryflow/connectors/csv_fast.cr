@@ -1,14 +1,14 @@
-require "colonnade-engine"
+require "queryflow-engine"
 require "./compression"
 
-module Colonnade
+module QueryFlow
   module Connectors
     # Shared zero-allocation ASCII numeric/boolean/temporal parsing & formatting helpers
     # used by both the fast byte-slice CSV scanner and the streaming NDJSON scanner.
     #
     # ```
-    # days = Colonnade::Connectors::FastParse.parse_date32_str("2025-01-15")
-    # Colonnade::Connectors::FastParse.format_date32(days) # => "2025-01-15"
+    # days = QueryFlow::Connectors::FastParse.parse_date32_str("2025-01-15")
+    # QueryFlow::Connectors::FastParse.format_date32(days) # => "2025-01-15"
     # ```
     module FastParse
       extend self
@@ -370,7 +370,7 @@ module Colonnade
     # Direct bit-packed columnar `Arrow::BooleanArray` builder avoiding intermediate `Array(Bool?)`.
     #
     # ```
-    # builder = Colonnade::Connectors::FastBooleanArrayBuilder.new(4, Arrow::MemoryPool.default)
+    # builder = QueryFlow::Connectors::FastBooleanArrayBuilder.new(4, Arrow::MemoryPool.default)
     # builder.append(true)
     # builder.append_null
     # builder.append(false)
@@ -457,16 +457,16 @@ module Colonnade
       Skip = 1
     end
 
-    # Extend `CsvOptions` (defined in `colonnade-engine`) cleanly with RFC 4180,
+    # Extend `CsvOptions` (defined in `queryflow-engine`) cleanly with RFC 4180,
     # null-value, comment, skip-rows, malformed-row, and transparent compression options.
     #
     # ```
-    # opts = Colonnade::IOFormat::CsvOptions.new(
+    # opts = QueryFlow::IOFormat::CsvOptions.new(
     #   delimiter: '\t',
     #   comment_char: '#',
     #   null_values: ["NA", "NULL"],
-    #   malformed_mode: Colonnade::IOFormat::CsvMalformedMode::Skip,
-    #   compression: Colonnade::IOFormat::FileCompression::Auto,
+    #   malformed_mode: QueryFlow::IOFormat::CsvMalformedMode::Skip,
+    #   compression: QueryFlow::IOFormat::FileCompression::Auto,
     # )
     # ```
     struct CsvOptions
@@ -570,7 +570,7 @@ module Colonnade
       # honoring custom `delimiter`, `quote_char`, and optional `escape_char`.
       #
       # ```
-      # cells = Colonnade::IOFormat::CsvLineParser.parse_record(%("hello, world","",42))
+      # cells = QueryFlow::IOFormat::CsvLineParser.parse_record(%("hello, world","",42))
       # # => [{"hello, world", true}, {"", true}, {"42", false}]
       # ```
       def parse_record(
@@ -747,13 +747,13 @@ module Colonnade
     # transparent Gzip/Zstd decompression, and full numeric/temporal type coverage.
     #
     # ```
-    # store = Colonnade::IOStore::InMemoryObjectStore.new
+    # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("items.csv", "id,name\n1,apple\n2,pear\n".to_slice)
-    # opts = Colonnade::IOFormat::CsvOptions.new
-    # schema = Colonnade::IOFormat::CsvLineParser.infer_schema(store, "items.csv", opts)
-    # stream = Colonnade::IOFormat::FastCsvBatchStream.new(
+    # opts = QueryFlow::IOFormat::CsvOptions.new
+    # schema = QueryFlow::IOFormat::CsvLineParser.infer_schema(store, "items.csv", opts)
+    # stream = QueryFlow::IOFormat::FastCsvBatchStream.new(
     #   store, "items.csv", schema, schema, opts, nil, nil,
-    #   Arrow::MemoryPool.default, Colonnade::CancellationToken.new
+    #   Arrow::MemoryPool.default, QueryFlow::CancellationToken.new
     # )
     # stream.close
     # ```
@@ -1725,7 +1725,7 @@ module Colonnade
     end
 
     # Reopen `CsvScanExec` to use the zero-allocation streaming byte-slice CSV reader
-    # whenever `colonnade-connectors` is loaded.
+    # whenever `queryflow-connectors` is loaded.
     class CsvScanExec
       # Executes the CSV scan using `FastCsvBatchStream` for zero-allocation streaming,
       # RFC 4180 multiline quoted fields, and transparent Gzip/Zstd decompression.
@@ -1748,8 +1748,8 @@ module Colonnade
     # type formatting, `ConstantArray` unwrap, and quoted empty string preservation.
     #
     # ```
-    # opts = Colonnade::IOFormat::CsvOptions.new(compression: Colonnade::IOFormat::FileCompression::Gzip)
-    # # Colonnade::IOFormat::CsvWriter.write_file(stream, store, "out.csv.gz", opts)
+    # opts = QueryFlow::IOFormat::CsvOptions.new(compression: QueryFlow::IOFormat::FileCompression::Gzip)
+    # # QueryFlow::IOFormat::CsvWriter.write_file(stream, store, "out.csv.gz", opts)
     # ```
     module CsvWriter
       # Consumes `stream` and writes CSV output to `io`, applying transparent

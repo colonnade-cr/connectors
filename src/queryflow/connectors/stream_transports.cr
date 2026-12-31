@@ -4,9 +4,9 @@ require "sync"
 require "uri"
 require "./ndjson"
 require "./cdc"
-require "colonnade-engine"
+require "queryflow-engine"
 
-module Colonnade
+module QueryFlow
   module Connectors
     # Wire payload decoding format for streaming transport connectors.
     enum PayloadFormat : UInt8
@@ -20,8 +20,8 @@ module Colonnade
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("id", Arrow::DataType.int64, nullable: false)])
-    # batch = Colonnade::Connectors::PayloadDecoder.decode(
-    #   %({"id":1}), schema, Colonnade::Connectors::PayloadFormat::Json
+    # batch = QueryFlow::Connectors::PayloadDecoder.decode(
+    #   %({"id":1}), schema, QueryFlow::Connectors::PayloadFormat::Json
     # )
     # batch.release
     # ```
@@ -117,7 +117,7 @@ module Colonnade
     #
     # ```
     # io = IO::Memory.new("event: tick\nid: 1\ndata: {\"price\":42}\n\n")
-    # Colonnade::Connectors::SseParser.each_event(io) do |evt|
+    # QueryFlow::Connectors::SseParser.each_event(io) do |evt|
     #   puts "#{evt.event}: #{evt.data}"
     # end
     # ```
@@ -183,8 +183,8 @@ module Colonnade
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("msg", Arrow::DataType.utf8_view, nullable: false)])
-    # table = Colonnade::Connectors::SseSourceTable.new("http://127.0.0.1:8080/events", schema)
-    # session = Colonnade::Session.new
+    # table = QueryFlow::Connectors::SseSourceTable.new("http://127.0.0.1:8080/events", schema)
+    # session = QueryFlow::Session.new
     # session.register_table("sse_events", table)
     # ```
     class SseSourceTable
@@ -570,8 +570,8 @@ module Colonnade
     #
     # ```
     # schema = Arrow::Schema.new([Arrow::Field.new("price", Arrow::DataType.float64, nullable: false)])
-    # table = Colonnade::Connectors::WebSocketSourceTable.new("ws://127.0.0.1:8080/ticks", schema)
-    # session = Colonnade::Session.new
+    # table = QueryFlow::Connectors::WebSocketSourceTable.new("ws://127.0.0.1:8080/ticks", schema)
+    # session = QueryFlow::Session.new
     # session.register_table("ticks", table)
     # ```
     class WebSocketSourceTable

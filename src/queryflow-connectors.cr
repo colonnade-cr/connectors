@@ -1,21 +1,21 @@
-require "colonnade-engine"
-require "./colonnade/connectors/compression"
-require "./colonnade/connectors/csv_fast"
-require "./colonnade/connectors/ndjson"
-require "./colonnade/connectors/listing_table"
-require "./colonnade/connectors/cdc"
-require "./colonnade/connectors/stream_transports"
+require "queryflow-engine"
+require "./queryflow/connectors/compression"
+require "./queryflow/connectors/csv_fast"
+require "./queryflow/connectors/ndjson"
+require "./queryflow/connectors/listing_table"
+require "./queryflow/connectors/cdc"
+require "./queryflow/connectors/stream_transports"
 
-module Colonnade
+module QueryFlow
   # Streaming connectors, multi-file partitioned `ListingTable`, fast byte-slice
   # CSV/NDJSON parsers, Debezium CDC decoders, and HTTP SSE/WebSocket sources
-  # for Colonnade.
+  # for QueryFlow.
   #
   # ```
-  # require "colonnade-connectors"
+  # require "queryflow-connectors"
   #
-  # session = Colonnade::Session.new
-  # store = Colonnade::IOStore::InMemoryObjectStore.new
+  # session = QueryFlow::Session.new
+  # store = QueryFlow::IOStore::InMemoryObjectStore.new
   # store.put("events.ndjson", %({"id":1,"kind":"click"}\n{"id":2,"kind":"view"}\n).to_slice)
   # session.register_object_store("mem://", store)
   #
@@ -32,8 +32,8 @@ module Colonnade
     # optional streaming file tailing).
     #
     # ```
-    # session = Colonnade::Session.new
-    # store = Colonnade::IOStore::InMemoryObjectStore.new
+    # session = QueryFlow::Session.new
+    # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("events.ndjson", %({"id":1,"kind":"click"}\n).to_slice)
     # session.register_object_store("mem://", store)
     # session.register_ndjson("events", "mem://events.ndjson")
@@ -70,8 +70,8 @@ module Colonnade
     # decompression, and multi-partition parallel scanning.
     #
     # ```
-    # session = Colonnade::Session.new
-    # store = Colonnade::IOStore::InMemoryObjectStore.new
+    # session = QueryFlow::Session.new
+    # store = QueryFlow::IOStore::InMemoryObjectStore.new
     # store.put("logs/region=us/part-0.csv", "id,ok\n1,true\n".to_slice)
     # session.register_object_store("mem://", store)
     # session.register_listing("logs", "mem://logs/", hive_partitioning: true)
